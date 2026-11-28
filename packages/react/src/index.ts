@@ -1,0 +1,10 @@
+export { DiffView } from './DiffView.js';
+export type { DiffViewProps } from './DiffView.js';
+export { FileList } from './FileList.js';
+export type { FileListProps, FileListItem } from './FileList.js';
+export { DiffWorkspace } from './DiffWorkspace.js';
+export type { DiffWorkspaceProps } from './DiffWorkspace.js';
+export { buildRows, pairSplit } from './rows.js';
+export type { Row, Reveal, ViewMode } from './rows.js';
+export { defaultLabels } from './labels.js';
+export type { Labels } from './labels.js';

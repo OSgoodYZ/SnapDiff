@@ -1,0 +1,238 @@
+/* snapdiff viewer. Every color is a --sd-* variable so hosts can re-theme. */
+
+.sd-root,
+.sd-table {
+  --sd-font: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+  --sd-font-size: 12px;
+  --sd-ui-font: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --sd-bg: #ffffff;
+  --sd-text: #1f2328;
+  --sd-muted: #59636e;
+  --sd-border: #d1d9e0;
+  --sd-gutter: #f6f8fa;
+  --sd-empty: #f6f8fa;
+  --sd-hunk-bg: #ddf4ff;
+  --sd-hunk-text: #59636e;
+  --sd-add-bg: #dafbe1;
+  --sd-add-num: #aceebb;
+  --sd-add-word: #aceebb;
+  --sd-del-bg: #ffebe9;
+  --sd-del-num: #ffcecb;
+  --sd-del-word: #ffcecb;
+  --sd-add-text: #1a7f37;
+  --sd-del-text: #d1242f;
+  --sd-mod-text: #9a6700;
+  --sd-accent: #0969da;
+  --sd-selected: #ddf4ff;
+  --sd-button-bg: #f6f8fa;
+  --sd-button-hover: #eaeef2;
+}
+
+.sd-root[data-theme='dark'],
+.sd-root[data-theme='dark'] .sd-table {
+  --sd-bg: #0d1117;
+  --sd-text: #e6edf3;
+  --sd-muted: #9198a1;
+  --sd-border: #3d444d;
+  --sd-gutter: #151b23;
+  --sd-empty: #151b23;
+  --sd-hunk-bg: #121d2f;
+  --sd-hunk-text: #9198a1;
+  --sd-add-bg: #12261e;
+  --sd-add-num: #1b4721;
+  --sd-add-word: #2e6c36;
+  --sd-del-bg: #25171c;
+  --sd-del-num: #542426;
+  --sd-del-word: #82312f;
+  --sd-add-text: #3fb950;
+  --sd-del-text: #f85149;
+  --sd-mod-text: #d29922;
+  --sd-accent: #4493f8;
+  --sd-selected: #121d2f;
+  --sd-button-bg: #212830;
+  --sd-button-hover: #2a313c;
+}
+
+@media (prefers-color-scheme: dark) {
+  .sd-root:not([data-theme]),
+  .sd-root:not([data-theme]) .sd-table {
+    --sd-bg: #0d1117;
+    --sd-text: #e6edf3;
+    --sd-muted: #9198a1;
+    --sd-border: #3d444d;
+    --sd-gutter: #151b23;
+    --sd-empty: #151b23;
+    --sd-hunk-bg: #121d2f;
+    --sd-hunk-text: #9198a1;
+    --sd-add-bg: #12261e;
+    --sd-add-num: #1b4721;
+    --sd-add-word: #2e6c36;
+    --sd-del-bg: #25171c;
+    --sd-del-num: #542426;
+    --sd-del-word: #82312f;
+    --sd-add-text: #3fb950;
+    --sd-del-text: #f85149;
+    --sd-mod-text: #d29922;
+    --sd-accent: #4493f8;
+    --sd-selected: #121d2f;
+    --sd-button-bg: #212830;
+    --sd-button-hover: #2a313c;
+  }
+}
+
+/* Workspace layout */
+.sd-workspace {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  background: var(--sd-bg);
+  color: var(--sd-text);
+  font-family: var(--sd-ui-font);
+  font-size: 13px;
+  outline: none;
+}
+.sd-sidebar {
+  width: 260px;
+  min-width: 160px;
+  max-width: 40%;
+  border-right: 1px solid var(--sd-border);
+  overflow: auto;
+}
+.sd-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sd-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--sd-border);
+  flex-shrink: 0;
+}
+.sd-toolbar-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--sd-font);
+  font-size: 12px;
+}
+.sd-body {
+  flex: 1;
+  overflow: auto;
+}
+.sd-segmented {
+  display: inline-flex;
+}
+.sd-segmented .sd-button:first-child { border-radius: 6px 0 0 6px; }
+.sd-segmented .sd-button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+
+.sd-button {
+  font: inherit;
+  font-size: 12px;
+  color: var(--sd-text);
+  background: var(--sd-button-bg);
+  border: 1px solid var(--sd-border);
+  border-radius: 6px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.sd-button:hover { background: var(--sd-button-hover); }
+.sd-button[aria-pressed='true'] { color: var(--sd-accent); font-weight: 600; }
+.sd-button:focus-visible { outline: 2px solid var(--sd-accent); outline-offset: 1px; }
+
+.sd-message {
+  padding: 24px;
+  color: var(--sd-muted);
+  text-align: center;
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  align-items: center;
+}
+
+/* File list */
+.sd-files { list-style: none; margin: 0; padding: 4px 0; }
+.sd-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--sd-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sd-file:hover { background: var(--sd-button-hover); }
+.sd-file[data-selected='true'] { background: var(--sd-selected); }
+.sd-status { font-family: var(--sd-font); font-weight: 700; width: 1ch; flex-shrink: 0; }
+.sd-status-A { color: var(--sd-add-text); }
+.sd-status-D { color: var(--sd-del-text); }
+.sd-status-M { color: var(--sd-mod-text); }
+.sd-file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sd-file-dir { color: var(--sd-muted); margin-left: 6px; font-size: 11px; }
+.sd-stat { font-family: var(--sd-font); font-size: 11px; display: flex; gap: 4px; flex-shrink: 0; }
+.sd-stat-add { color: var(--sd-add-text); }
+.sd-stat-del { color: var(--sd-del-text); }
+
+/* Diff table */
+.sd-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-family: var(--sd-font);
+  font-size: var(--sd-font-size);
+  line-height: 20px;
+  color: var(--sd-text);
+  background: var(--sd-bg);
+}
+.sd-col-num { width: 52px; }
+.sd-num {
+  text-align: right;
+  padding: 0 8px;
+  color: var(--sd-muted);
+  background: var(--sd-gutter);
+  user-select: none;
+  vertical-align: top;
+}
+.sd-split .sd-num-right { border-left: 1px solid var(--sd-border); }
+.sd-code {
+  padding: 0 8px 0 4px;
+  white-space: pre;
+  overflow: hidden;
+  vertical-align: top;
+}
+.sd-table[data-wrap='true'] .sd-code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.sd-sign { display: inline-block; width: 1.5ch; user-select: none; color: var(--sd-muted); }
+
+.sd-code.sd-add { background: var(--sd-add-bg); }
+.sd-num.sd-add { background: var(--sd-add-num); color: var(--sd-text); }
+.sd-code.sd-del { background: var(--sd-del-bg); }
+.sd-num.sd-del { background: var(--sd-del-num); color: var(--sd-text); }
+.sd-code.sd-empty, .sd-num.sd-empty { background: var(--sd-empty); }
+.sd-add .sd-word { background: var(--sd-add-word); border-radius: 2px; }
+.sd-del .sd-word { background: var(--sd-del-word); border-radius: 2px; }
+
+.sd-hunk td {
+  background: var(--sd-hunk-bg);
+  color: var(--sd-hunk-text);
+  padding: 2px 10px;
+}
+.sd-expand td {
+  background: var(--sd-hunk-bg);
+  padding: 2px 10px;
+}
+.sd-expand .sd-button { padding: 0 8px; margin-right: 4px; }
