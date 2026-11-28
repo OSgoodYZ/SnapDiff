@@ -6,6 +6,7 @@ const src = (p: string) => fileURLToPath(new URL(`../../packages/${p}`, import.m
 
 export default defineConfig({
   plugins: [react()],
+  build: { rollupOptions: { input: ['index.html', 'clitrigger-mock.html'] } },
   resolve: {
     // Use package sources so edits show up without building the packages.
     alias: {
