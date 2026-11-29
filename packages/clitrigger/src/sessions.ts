@@ -59,18 +59,21 @@ export class SessionDiffs {
   }
 
   /**
-   * Called before the CLI spawns. Takes the base snapshot once per session; a
-   * restart or resume keeps the original base. Not awaited by the host — later
-   * requests wait on the pending promise instead.
+   * Called before the CLI spawns; the host waits on the returned promise (capped)
+   * so the baseline is complete before the CLI can write. Takes the base
+   * snapshot once per session; a restart or resume keeps the original base.
    */
-  onSessionStart(sessionId: string, projectId: string, workDir: string): void {
-    if (this.pending.has(sessionId) || fs.existsSync(this.statePath(sessionId))) return;
+  onSessionStart(sessionId: string, projectId: string, workDir: string): Promise<void> {
+    const inFlight = this.pending.get(sessionId);
+    if (inFlight) return inFlight;
+    if (fs.existsSync(this.statePath(sessionId))) return Promise.resolve();
     const run = (async () => {
       const snap = await this.getStore().snapshot(workDir, { ...this.scanOptions(projectId), label: `session ${sessionId} start` });
       await this.saveState({ sessionId, workDir, base: snap.id, baseAt: snap.createdAt, captures: [] });
     })().finally(() => this.pending.delete(sessionId));
     this.pending.set(sessionId, run);
-    run.catch(() => { /* surfaced on the next read as "no state" */ });
+    // A failed baseline surfaces on the next read as "no state"; don't reject the host's wait.
+    return run.catch(() => {});
   }
 
   /** Baseline for sessions that started before the extension was installed. */

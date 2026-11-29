@@ -13,6 +13,7 @@ export interface ExtensionContext {
   router: Router;
   sessions: {
     get(id: string): SessionInfo | null;
+    /** Host waits for the returned promise (up to 3s) before spawning the CLI. */
     onStart(fn: (s: SessionInfo) => void | Promise<void>): void;
     onDeleted(fn: (sessionId: string) => void | Promise<void>): void;
   };

@@ -23,7 +23,7 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 async function started(id = 's1') {
-  diffs.onSessionStart(id, 'p1', work);
+  await diffs.onSessionStart(id, 'p1', work);
   const state = await diffs.getState(id);
   if (!state) throw new Error('no state');
   return state;
@@ -44,6 +44,16 @@ describe('SessionDiffs', () => {
     ]);
     const c = await diffs.fileContents(state, 'p1', 'edit.txt');
     expect(c).toMatchObject({ oldText: 'a\nb\n', newText: 'a\nB\nc\n' });
+  });
+
+  test('the start promise resolves only after the baseline is saved (edits right after it are seen)', async () => {
+    write('a.txt', 'before\n');
+    await diffs.onSessionStart('fast', 'p1', work);
+    // What a CLI does the instant it spawns:
+    write('a.txt', 'after\n');
+    write('boot.txt', 'new\n');
+    const state = (await diffs.getState('fast'))!;
+    expect((await diffs.listChanges(state, 'p1')).files.map((f) => `${f.status} ${f.path}`)).toEqual(['M a.txt', 'A boot.txt']);
   });
 
   test('a second start (restart/resume) keeps the original baseline', async () => {
