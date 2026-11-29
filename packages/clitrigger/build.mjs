@@ -1,6 +1,6 @@
 // Builds the CLITrigger extension folder: dist-extension/snapdiff/
-//   clitrigger-extension.json  server.mjs  client.js  package.json  README.md
-// That folder is what CLITrigger installs (folder / .tgz via `npm pack` / npm).
+//   clitrigger-extension.json  server.mjs  client.js
+// Add that folder in CLITrigger: Settings → Extensions (copy, or load in place while developing).
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -64,7 +64,6 @@ const manifest = {
   apiVersion: 1,
   displayName: 'SnapDiff',
   description: 'Diff view for terminal sessions in any folder (git, SVN or none): what changed since the session started, with capture points.',
-  descriptionKo: undefined,
   server: 'server.mjs',
   client: 'client.js',
   contributes: {
@@ -83,21 +82,6 @@ const manifest = {
     ],
   },
 };
-delete manifest.descriptionKo;
 fs.writeFileSync(path.join(out, 'clitrigger-extension.json'), JSON.stringify(manifest, null, 2) + '\n');
-
-fs.writeFileSync(path.join(out, 'package.json'), JSON.stringify({
-  name: '@snapdiff/clitrigger',
-  version,
-  description: 'SnapDiff extension for CLITrigger',
-  type: 'module',
-  license: 'MIT',
-  files: ['clitrigger-extension.json', 'server.mjs', 'client.js', 'README.md'],
-}, null, 2) + '\n');
-
-fs.writeFileSync(path.join(out, 'README.md'), `# SnapDiff for CLITrigger
-
-Install in CLITrigger: Settings (bottom left) → Extensions → npm package → \`@snapdiff/clitrigger\`, then restart.
-`);
 
 console.log(`built ${path.relative(process.cwd(), out)} (v${version})`);

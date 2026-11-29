@@ -17,9 +17,9 @@ Snapshot any folder and see what changed since — **with or without git**. GitH
 | [`@snapdiff/core`](packages/core) | Snapshot store (content-addressed, gzip, dedup, stat cache, `.gitignore` aware) and diff computation (hunks, word highlights, context expansion, git-apply compatible patches). |
 | [`@snapdiff/react`](packages/react) | React diff viewer: `DiffView`, `FileList`, `DiffWorkspace`. Themeable through `--sd-*` CSS variables, light/dark built in. |
 | [`@snapdiff/mcp`](packages/mcp) | `snapdiff-mcp` (stdio MCP server) and `snapdiff` (CLI). |
-| [`packages/clitrigger`](packages/clitrigger) | Builds the CLITrigger extension `@snapdiff/clitrigger`: per-session baseline at start, capture points, responsive Diff panel. |
+| [`packages/clitrigger`](packages/clitrigger) | Builds the CLITrigger extension folder: per-session baseline at start, capture points, responsive Diff panel. |
 
-> Status: early (0.x). Packages are not on npm yet — build from source (below).
+> Status: early (0.x). Not published to npm — use it from source (below).
 
 ## Build
 
@@ -69,12 +69,10 @@ Only absolute folder paths are accepted, a snapshot of one folder can't be compa
 > Needs a CLITrigger version with extension support (Settings → Extensions). That support is not in a CLITrigger release yet.
 
 ```bash
-cd packages/clitrigger
-npm run build                 # → dist-extension/snapdiff/
-cd dist-extension/snapdiff && npm pack
+npm run build     # at the repo root; the extension folder is packages/clitrigger/dist-extension/snapdiff
 ```
 
-In CLITrigger: **Settings (bottom left) → Extensions → .tgz file** → choose `snapdiff-clitrigger-<version>.tgz`, turn it on, restart. The session window's **Diff** button then shows what the session changed since it started, in any project folder.
+In CLITrigger: **Settings (bottom left) → Extensions** → enter the absolute path of `packages/clitrigger/dist-extension/snapdiff` → **Add**, turn it on, restart. Check *load in place* while developing SnapDiff: rebuild and restart CLITrigger to pick up changes. The session window's **Diff** button then shows what the session changed since it started, in any project folder.
 
 - The baseline snapshot is taken right before the CLI process starts (CLITrigger waits up to 3 s for it), so the CLI's first edits are never baked into the baseline.
 - 📷 captures a point in time; each capture becomes a page ("since capture #n").

@@ -1,9 +1,9 @@
 {
-  "name": "@snapdiff/clitrigger-build",
+  "name": "@snapdiff/clitrigger",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Builds the SnapDiff extension for CLITrigger into dist-extension/snapdiff (published as @snapdiff/clitrigger)",
+  "description": "Builds the SnapDiff extension for CLITrigger into dist-extension/snapdiff",
   "scripts": {
     "build": "node build.mjs"
   },
