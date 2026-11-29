@@ -1,0 +1,25 @@
+{
+  "name": "@snapdiff/mcp",
+  "version": "0.1.0",
+  "description": "SnapDiff MCP server and CLI: snapshot any folder (git, SVN or none) and diff it later",
+  "type": "module",
+  "bin": {
+    "snapdiff": "dist/cli.js",
+    "snapdiff-mcp": "dist/mcp.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
+    "@snapdiff/core": "0.0.0",
+    "zod": "^4.6.7"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0"
+  }
+}
