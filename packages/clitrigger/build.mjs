@@ -66,6 +66,8 @@ const manifest = {
   description: 'Diff view for terminal sessions in any folder (git, SVN or none): what changed since the session started, with capture points.',
   server: 'server.mjs',
   client: 'client.js',
+  // CLITrigger checks this repo's latest GitHub Release for updates.
+  update: { github: 'OSgoodYZ/SnapDiff' },
   contributes: {
     sessionPanel: { id: 'diff', title: 'Diff', titleKo: 'Diff', replacesBuiltin: 'diff' },
     mcpTools: true,

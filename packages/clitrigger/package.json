@@ -5,7 +5,8 @@
   "type": "module",
   "description": "Builds the SnapDiff extension for CLITrigger into dist-extension/snapdiff",
   "scripts": {
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "release": "node release.mjs"
   },
   "dependencies": {
     "@snapdiff/core": "0.0.0",

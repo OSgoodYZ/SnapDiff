@@ -66,13 +66,19 @@ Only absolute folder paths are accepted, a snapshot of one folder can't be compa
 
 ## CLITrigger extension
 
-> Needs CLITrigger **v0.2.85 or later** (Settings → Extensions).
+**Install** (CLITrigger v0.2.87+): open a session window's **Diff** and click **Install SnapDiff** — or **Settings (bottom left) → Extensions → Install from GitHub** → `OSgoodYZ/SnapDiff`. Turn it on, restart. CLITrigger downloads the latest [release](https://github.com/OSgoodYZ/SnapDiff/releases) zip; **Check for updates / Update** and an opt-in **Auto-update** toggle keep it current (updates apply on restart).
+
+**Manually** (CLITrigger v0.2.85+): download `snapdiff-clitrigger-<version>.zip` from the releases page, unzip, then **Settings → Extensions** → enter the full path of the unzipped `snapdiff` folder → **Add**, turn it on, restart.
+
+**From source** (while developing SnapDiff):
 
 ```bash
 npm run build     # at the repo root; the extension folder is packages/clitrigger/dist-extension/snapdiff
 ```
 
-In CLITrigger: **Settings (bottom left) → Extensions** → enter the absolute path of `packages/clitrigger/dist-extension/snapdiff` → **Add**, turn it on, restart. Check *load in place* while developing SnapDiff: rebuild and restart CLITrigger to pick up changes. The session window's **Diff** button then shows what the session changed since it started, in any project folder.
+Add that folder by its full path with *load in place* checked; rebuild and restart CLITrigger to pick up changes.
+
+The session window's **Diff** button then shows what the session changed since it started, in any project folder.
 
 - The baseline snapshot is taken right before the CLI process starts (CLITrigger waits up to 3 s for it), so the CLI's first edits are never baked into the baseline.
 - 📷 captures a point in time; each capture becomes a page ("since capture #n").
@@ -108,6 +114,12 @@ const diff = diffText(oldText, newText);              // hunks with line numbers
 - **Snapshots**: every file's content is stored once by SHA-256 (gzip), and a snapshot is a JSON manifest of path → hash. Unchanged files are not re-hashed (size + mtime stat cache, with a racy-write window like git's).
 - **Ignores**: `.git`, `.svn`, `.hg`, `node_modules`, `dist`, `build`, … plus every `.gitignore` in the tree, plus your own patterns. Files over the size limit (default 2 MiB) are tracked by hash only.
 - **Diff**: line diff via [jsdiff](https://github.com/kpdecker/jsdiff); word highlights only on paired lines that are actually similar; whitespace-insensitive mode matches `git diff -w`.
+
+## Releasing the CLITrigger extension
+
+1. Bump `version` in `packages/clitrigger/package.json`.
+2. `npm run release:extension` → `packages/clitrigger/release/snapdiff-clitrigger-<version>.zip` (one top-level `snapdiff/` folder).
+3. Tag `v<version>`, push the tag, and create a GitHub Release for it with that zip attached. CLITrigger picks the release asset whose name contains `clitrigger`.
 
 ## License
 

@@ -9,7 +9,8 @@
   "scripts": {
     "build": "npm run build --workspaces --if-present",
     "test": "vitest run",
-    "typecheck": "tsc -b"
+    "typecheck": "tsc -b",
+    "release:extension": "npm run release -w @snapdiff/clitrigger"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
