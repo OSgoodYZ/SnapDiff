@@ -1,0 +1,84 @@
+// SnapDiff's server side inside CLITrigger (bundled to server.mjs).
+import type { Request, Response } from 'express';
+import { toUnifiedPatch } from '@snapdiff/core';
+import type { ExtensionContext } from './host-types.js';
+import { SessionDiffs, type SessionState } from './sessions.js';
+
+export function activate(ctx: ExtensionContext): void {
+  const scanOptions = (projectId?: string) => ({
+    ignore: ctx.settings.get<string[]>('ignore', projectId) ?? [],
+    maxFileBytes: ctx.settings.get<number>('maxFileBytes', projectId),
+  });
+  const diffs = new SessionDiffs(ctx.dataDir, () => ctx.settings.get<string>('storeDir') ?? '', scanOptions);
+
+  ctx.sessions.onStart((s) => diffs.onSessionStart(s.id, s.projectId, s.workDir));
+  ctx.sessions.onDeleted((id) => diffs.deleteSession(id));
+
+  /** Session + its diff state; sessions that predate the install get a baseline now. */
+  async function resolve(sessionId: string): Promise<{ projectId: string; state: SessionState }> {
+    const session = ctx.sessions.get(sessionId);
+    if (!session) throw Object.assign(new Error('Session not found'), { status: 404 });
+    return { projectId: session.projectId, state: await diffs.ensureState(session.id, session.projectId, session.workDir) };
+  }
+
+  const handle = (fn: (req: Request, res: Response) => Promise<void>) => (req: Request, res: Response) => {
+    fn(req, res).catch((err: Error & { status?: number }) => {
+      res.status(err.status ?? 400).json({ error: err.message });
+    });
+  };
+  const fromParam = (req: Request) => (typeof req.query.from === 'string' && req.query.from ? req.query.from : undefined);
+  const pages = (s: SessionState) => ({ baseAt: s.baseAt, captures: s.captures });
+
+  ctx.router.get('/sessions/:id/changes', handle(async (req, res) => {
+    const { projectId, state } = await resolve(req.params.id);
+    const { files, truncated } = await diffs.listChanges(state, projectId, fromParam(req));
+    res.json({ ...pages(state), files, truncated });
+  }));
+
+  ctx.router.get('/sessions/:id/file', handle(async (req, res) => {
+    const rel = typeof req.query.path === 'string' ? req.query.path : '';
+    const { projectId, state } = await resolve(req.params.id);
+    const contents = rel ? await diffs.fileContents(state, projectId, rel, fromParam(req)) : null;
+    if (!contents) { res.status(404).json({ error: 'File has no changes' }); return; }
+    res.json(contents);
+  }));
+
+  ctx.router.get('/sessions/:id/patch', handle(async (req, res) => {
+    const { projectId, state } = await resolve(req.params.id);
+    res.json({ patch: await diffs.patch(state, projectId, fromParam(req)) });
+  }));
+
+  ctx.router.post('/sessions/:id/capture', handle(async (req, res) => {
+    const { projectId } = await resolve(req.params.id);
+    res.json(pages(await diffs.capture(req.params.id, projectId)));
+  }));
+
+  // MCP: what a session changed, for agents (works on any folder, git or not).
+  const sessionArg = { session_id: { type: 'string' as const, description: 'CLITrigger session id' } };
+  const fromArg = { from: { type: 'string' as const, optional: true, description: 'capture id; omitted = since the session started' } };
+  ctx.mcp.registerTool('changed_files', {
+    description: 'Files a CLITrigger session changed since it started (or since a capture). Works without git.',
+    args: { ...sessionArg, ...fromArg },
+  }, async (a) => {
+    const { projectId, state } = await resolve(String(a.session_id));
+    const { files } = await diffs.listChanges(state, projectId, a.from as string | undefined);
+    return { files: files.map((f) => ({ path: f.path, status: f.status, additions: f.additions, deletions: f.deletions, binary: f.binary })), captures: state.captures };
+  });
+  ctx.mcp.registerTool('diff', {
+    description: 'Unified diff of a CLITrigger session\'s changes (one file, or all files when path is omitted).',
+    args: { ...sessionArg, ...fromArg, path: { type: 'string', optional: true, description: 'file path relative to the session folder' } },
+  }, async (a) => {
+    const { projectId, state } = await resolve(String(a.session_id));
+    if (!a.path) return (await diffs.patch(state, projectId, a.from as string | undefined)) || '(no changes)';
+    const c = await diffs.fileContents(state, projectId, String(a.path), a.from as string | undefined);
+    if (!c) return '(no changes in this file)';
+    return c.binary || c.tooLarge ? `${c.path}: ${c.binary ? 'binary' : 'too large'} file changed` : toUnifiedPatch(c.path, c.oldText, c.newText);
+  });
+  ctx.mcp.registerTool('capture', {
+    description: 'Take a capture point for a CLITrigger session, so later diffs can start from now.',
+    args: sessionArg,
+  }, async (a) => {
+    const { projectId } = await resolve(String(a.session_id));
+    return pages(await diffs.capture(String(a.session_id), projectId));
+  });
+}

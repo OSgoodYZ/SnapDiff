@@ -1,0 +1,107 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { SessionDiffs } from './sessions.js';
+
+let tmp: string;
+let work: string;
+let diffs: SessionDiffs;
+
+const write = (rel: string, text: string) => {
+  const f = path.join(work, rel);
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, text);
+};
+
+beforeEach(() => {
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'snapdiff-ext-'));
+  work = path.join(tmp, 'work');
+  fs.mkdirSync(work);
+  diffs = new SessionDiffs(path.join(tmp, 'data'), () => '', () => ({}));
+});
+afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+async function started(id = 's1') {
+  diffs.onSessionStart(id, 'p1', work);
+  const state = await diffs.getState(id);
+  if (!state) throw new Error('no state');
+  return state;
+}
+
+describe('SessionDiffs', () => {
+  test('changes since start, with +/- counts and both file sides', async () => {
+    write('keep.txt', 'same\n');
+    write('edit.txt', 'a\nb\n');
+    const state = await started();
+    write('edit.txt', 'a\nB\nc\n');
+    write('new.txt', 'hello\n');
+
+    const { files } = await diffs.listChanges(state, 'p1');
+    expect(files.map((f) => [f.path, f.status, f.additions, f.deletions])).toEqual([
+      ['edit.txt', 'M', 2, 1],
+      ['new.txt', 'A', 1, 0],
+    ]);
+    const c = await diffs.fileContents(state, 'p1', 'edit.txt');
+    expect(c).toMatchObject({ oldText: 'a\nb\n', newText: 'a\nB\nc\n' });
+  });
+
+  test('a second start (restart/resume) keeps the original baseline', async () => {
+    write('f.txt', 'v1\n');
+    const first = await started();
+    write('f.txt', 'v2\n');
+    const second = await started();
+    expect(second.base).toBe(first.base);
+    expect((await diffs.listChanges(second, 'p1')).files.map((f) => f.path)).toEqual(['f.txt']);
+  });
+
+  test('capture pages compare from the capture; unknown ids are refused', async () => {
+    write('f.txt', '1\n');
+    await started();
+    write('f.txt', '2\n');
+    const state = await diffs.capture('s1', 'p1');
+    expect(state.captures).toHaveLength(1);
+    write('g.txt', 'new\n');
+
+    const sinceCapture = await diffs.listChanges(state, 'p1', state.captures[0].id);
+    expect(sinceCapture.files.map((f) => f.path)).toEqual(['g.txt']);
+    const sinceStart = await diffs.listChanges(state, 'p1');
+    expect(sinceStart.files.map((f) => f.path)).toEqual(['f.txt', 'g.txt']);
+    await expect(diffs.listChanges(state, 'p1', 'some-other-snapshot')).rejects.toThrow(/unknown capture/);
+  });
+
+  test('fileContents only serves paths the comparison reports', async () => {
+    write('a.txt', 'x\n');
+    fs.writeFileSync(path.join(tmp, 'outside.txt'), 'secret');
+    const state = await started();
+    expect(await diffs.fileContents(state, 'p1', '../outside.txt')).toBeNull();
+    expect(await diffs.fileContents(state, 'p1', 'a.txt')).toBeNull(); // unchanged
+  });
+
+  test('ensureState gives sessions that started before install a baseline', async () => {
+    write('a.txt', 'x\n');
+    const state = await diffs.ensureState('old', 'p1', work);
+    expect(state.base).toBeTruthy();
+    expect((await diffs.listChanges(state, 'p1')).files).toEqual([]);
+  });
+
+  test('patch covers every changed text file', async () => {
+    write('a.txt', '1\n');
+    const state = await started();
+    write('a.txt', '2\n');
+    write('b.txt', 'b\n');
+    const patch = await diffs.patch(state, 'p1');
+    expect(patch).toContain('--- a/a.txt');
+    expect(patch).toContain('+++ b/b.txt');
+  });
+
+  test('deleting a session removes its state and snapshots', async () => {
+    write('a.txt', 'x\n');
+    await started();
+    await diffs.capture('s1', 'p1');
+    await diffs.deleteSession('s1');
+    expect(await diffs.getState('s1')).toBeNull();
+    const snaps = fs.readdirSync(path.join(tmp, 'data', 'store', 'snapshots'));
+    expect(snaps).toEqual([]);
+  });
+});

@@ -1,0 +1,169 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { compareManifests, diffText, toUnifiedPatch, type ChangedFile, type SnapshotManifest } from '@snapdiff/core';
+import { openStore, type ScanOptions, type Store } from '@snapdiff/core/node';
+
+// Per-session diff state: the base snapshot taken at session start plus the
+// capture points ("pages") the user took later. Kept as one small JSON file per
+// session under the extension's data folder.
+
+export interface Capture { seq: number; id: string; at: string }
+export interface SessionState { sessionId: string; workDir: string; base: string; baseAt: string; captures: Capture[] }
+
+export interface FileChange extends ChangedFile { additions?: number; deletions?: number }
+
+export interface FileContents {
+  path: string;
+  status: ChangedFile['status'];
+  binary: boolean;
+  tooLarge: boolean;
+  oldText: string;
+  newText: string;
+}
+
+/** Above this many changed files, +/- counts are skipped (each needs a read + diff). */
+const MAX_COUNTED_FILES = 300;
+
+export class SessionDiffs {
+  private store: Store | null = null;
+  private storeDir = '';
+  private pending = new Map<string, Promise<void>>();
+
+  constructor(private dataDir: string, private resolveStoreDir: () => string, private scanOptions: (projectId?: string) => ScanOptions) {}
+
+  private getStore(): Store {
+    const dir = this.resolveStoreDir() || path.join(this.dataDir, 'store');
+    if (!this.store || dir !== this.storeDir) {
+      this.store = openStore(dir);
+      this.storeDir = dir;
+    }
+    return this.store;
+  }
+
+  private statePath(sessionId: string): string {
+    return path.join(this.dataDir, 'sessions', `${sessionId.replace(/[^a-zA-Z0-9_-]/g, '')}.json`);
+  }
+
+  async getState(sessionId: string): Promise<SessionState | null> {
+    await this.pending.get(sessionId);
+    try { return JSON.parse(await fsp.readFile(this.statePath(sessionId), 'utf8')); } catch { return null; }
+  }
+
+  private async saveState(state: SessionState): Promise<void> {
+    const file = this.statePath(state.sessionId);
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    const tmp = `${file}.tmp-${process.pid}`;
+    await fsp.writeFile(tmp, JSON.stringify(state, null, 2));
+    await fsp.rename(tmp, file);
+  }
+
+  /**
+   * Called before the CLI spawns. Takes the base snapshot once per session; a
+   * restart or resume keeps the original base. Not awaited by the host — later
+   * requests wait on the pending promise instead.
+   */
+  onSessionStart(sessionId: string, projectId: string, workDir: string): void {
+    if (this.pending.has(sessionId) || fs.existsSync(this.statePath(sessionId))) return;
+    const run = (async () => {
+      const snap = await this.getStore().snapshot(workDir, { ...this.scanOptions(projectId), label: `session ${sessionId} start` });
+      await this.saveState({ sessionId, workDir, base: snap.id, baseAt: snap.createdAt, captures: [] });
+    })().finally(() => this.pending.delete(sessionId));
+    this.pending.set(sessionId, run);
+    run.catch(() => { /* surfaced on the next read as "no state" */ });
+  }
+
+  /** Baseline for sessions that started before the extension was installed. */
+  async ensureState(sessionId: string, projectId: string, workDir: string): Promise<SessionState> {
+    const existing = await this.getState(sessionId);
+    if (existing) return existing;
+    this.onSessionStart(sessionId, projectId, workDir);
+    await this.pending.get(sessionId);
+    const state = await this.getState(sessionId);
+    if (!state) throw new Error('could not take a baseline snapshot');
+    return state;
+  }
+
+  async capture(sessionId: string, projectId: string): Promise<SessionState> {
+    const state = await this.getState(sessionId);
+    if (!state) throw new Error('no baseline for this session');
+    const snap = await this.getStore().snapshot(state.workDir, { ...this.scanOptions(projectId), label: `session ${sessionId} capture` });
+    const seq = (state.captures.at(-1)?.seq ?? 0) + 1;
+    state.captures.push({ seq, id: snap.id, at: snap.createdAt });
+    await this.saveState(state);
+    return state;
+  }
+
+  /** The snapshot a page compares from: the base, or one of this session's captures. Never an arbitrary id. */
+  private async fromManifest(state: SessionState, from?: string): Promise<SnapshotManifest> {
+    const id = !from || from === 'base' ? state.base : state.captures.find((c) => c.id === from)?.id;
+    if (!id) throw new Error('unknown capture');
+    const m = await this.getStore().getSnapshot(id);
+    if (!m) throw new Error('snapshot is missing from the store');
+    return m;
+  }
+
+  private async readNow(state: SessionState, rel: string): Promise<Buffer | null> {
+    try { return await fsp.readFile(path.join(state.workDir, rel)); } catch { return null; }
+  }
+
+  async listChanges(state: SessionState, projectId: string, from?: string): Promise<{ files: FileChange[]; truncated: boolean }> {
+    const fromM = await this.fromManifest(state, from);
+    const now = await this.getStore().scan(state.workDir, this.scanOptions(projectId));
+    const files: FileChange[] = compareManifests(fromM, now);
+    if (files.length <= MAX_COUNTED_FILES) {
+      await Promise.all(files.map(async (f) => {
+        if (f.binary || f.tooLarge) return;
+        const c = await this.contents(state, f, fromM);
+        const d = diffText(c.oldText, c.newText, { wordDiff: false });
+        f.additions = d.additions;
+        f.deletions = d.deletions;
+      }));
+    }
+    return { files, truncated: now.truncated };
+  }
+
+  private async contents(state: SessionState, f: ChangedFile, fromM: SnapshotManifest): Promise<FileContents> {
+    const before = fromM.files[f.path];
+    const oldBuf = before && before.stored ? await this.getStore().readBlob(before.hash) : null;
+    const newBuf = f.status === 'D' ? null : await this.readNow(state, f.path);
+    return {
+      path: f.path,
+      status: f.status,
+      binary: f.binary,
+      tooLarge: f.tooLarge,
+      oldText: f.binary || f.tooLarge ? '' : (oldBuf?.toString('utf8') ?? ''),
+      newText: f.binary || f.tooLarge ? '' : (newBuf?.toString('utf8') ?? ''),
+    };
+  }
+
+  /** Both sides of one changed file. `rel` must be a path the comparison actually reports. */
+  async fileContents(state: SessionState, projectId: string, rel: string, from?: string): Promise<FileContents | null> {
+    const fromM = await this.fromManifest(state, from);
+    const now = await this.getStore().scan(state.workDir, this.scanOptions(projectId));
+    const f = compareManifests(fromM, now).find((c) => c.path === rel);
+    return f ? this.contents(state, f, fromM) : null;
+  }
+
+  /** git-apply compatible patch of every changed text file. */
+  async patch(state: SessionState, projectId: string, from?: string): Promise<string> {
+    const fromM = await this.fromManifest(state, from);
+    const now = await this.getStore().scan(state.workDir, this.scanOptions(projectId));
+    const parts: string[] = [];
+    for (const f of compareManifests(fromM, now)) {
+      if (f.binary || f.tooLarge) continue;
+      const c = await this.contents(state, f, fromM);
+      parts.push(toUnifiedPatch(f.path, c.oldText, c.newText));
+    }
+    return parts.join('');
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    const state = await this.getState(sessionId);
+    if (!state) return;
+    const store = this.getStore();
+    for (const id of [state.base, ...state.captures.map((c) => c.id)]) await store.deleteSnapshot(id);
+    await fsp.rm(this.statePath(sessionId), { force: true });
+    await store.gc();
+  }
+}
