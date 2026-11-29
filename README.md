@@ -66,7 +66,7 @@ Only absolute folder paths are accepted, a snapshot of one folder can't be compa
 
 ## CLITrigger extension
 
-> Needs a CLITrigger version with extension support (Settings → Extensions). That support is not in a CLITrigger release yet.
+> Needs CLITrigger **v0.2.85 or later** (Settings → Extensions).
 
 ```bash
 npm run build     # at the repo root; the extension folder is packages/clitrigger/dist-extension/snapdiff
