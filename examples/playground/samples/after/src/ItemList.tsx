@@ -27,6 +27,6 @@ export function ItemList({ projectId }: { projectId: string }) {
   );
 }
 
-// - **[CodeVetter](https://github.com/Codevetter/codevetter)** Execution-backed verification for AI-written changes: proves a change satisfies its requested task by running the evidence checks locally and recording inspectable, source-bound receipts.
-// - **[kitbag](https://github.com/cargopete/kitbag)** Carries MCP servers, rules, skills and slash commands between Claude Code, Codex CLI, Gemini CLI and Cursor.
+// Long comment line to show wrapping: the list keeps every item it receives, filters them by the search string on each render, and shows a loading hint while the first page of results is still on its way from the server.
+// Short note added after the change: matching is case-insensitive now.
 export const END = true;

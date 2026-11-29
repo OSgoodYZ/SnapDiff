@@ -1,0 +1,116 @@
+# SnapDiff
+
+Snapshot any folder and see what changed since — **with or without git**. GitHub-style diff view (split / unified, word-level highlights, expandable context), an MCP server for coding agents, and an extension for [CLITrigger](https://github.com/HyperAITeam/CLITrigger) terminal sessions.
+
+> **한국어 요약** — 아무 폴더(git, SVN, 버전관리 없음)나 스냅샷을 찍어 두고 이후 바뀐 내용을 GitHub PR 화면처럼(좌우 분할/통합, 단어 강조, 문맥 펼치기) 보여줍니다. 에이전트용 MCP 서버·CLI와 CLITrigger 세션 Diff 확장을 함께 제공합니다.
+
+![SnapDiff in a CLITrigger session, wide panel](docs/images/clitrigger-panel-wide.png)
+
+## Why
+
+`git diff` answers "what changed since the last commit" — only inside a git repo, and only relative to commits. When an AI agent works in a folder you often want "what did *this session* change", in folders that may not be git repos at all (SVN working copies, plain folders, generated projects). SnapDiff keeps its own content-addressed snapshots outside the folder and diffs against them.
+
+## Packages
+
+| Package | What it is |
+|---|---|
+| [`@snapdiff/core`](packages/core) | Snapshot store (content-addressed, gzip, dedup, stat cache, `.gitignore` aware) and diff computation (hunks, word highlights, context expansion, git-apply compatible patches). |
+| [`@snapdiff/react`](packages/react) | React diff viewer: `DiffView`, `FileList`, `DiffWorkspace`. Themeable through `--sd-*` CSS variables, light/dark built in. |
+| [`@snapdiff/mcp`](packages/mcp) | `snapdiff-mcp` (stdio MCP server) and `snapdiff` (CLI). |
+| [`packages/clitrigger`](packages/clitrigger) | Builds the CLITrigger extension `@snapdiff/clitrigger`: per-session baseline at start, capture points, responsive Diff panel. |
+
+> Status: early (0.x). Packages are not on npm yet — build from source (below).
+
+## Build
+
+```bash
+git clone https://github.com/OSgoodYZ/SnapDiff.git
+cd SnapDiff
+npm install
+npm run build      # all packages, the CLITrigger extension folder and the playground
+npm test           # vitest
+```
+
+Requires Node.js 22+.
+
+## CLI
+
+```bash
+node packages/mcp/dist/cli.js snap  /path/to/folder --label "before"
+# … edit files …
+node packages/mcp/dist/cli.js diff  /path/to/folder            # changed files, +/- counts
+node packages/mcp/dist/cli.js diff  /path/to/folder --patch    # unified diff
+node packages/mcp/dist/cli.js diff  /path/to/folder --path src/app.ts
+node packages/mcp/dist/cli.js list  /path/to/folder
+```
+
+Snapshots are stored in `~/.snapdiff` (override with `SNAPDIFF_HOME`). The folder itself is never written to.
+
+## MCP server
+
+Register with Claude Code (any MCP client works the same way — it is a stdio server):
+
+```bash
+claude mcp add snapdiff -- node /absolute/path/to/SnapDiff/packages/mcp/dist/mcp.js
+```
+
+| Tool | Description |
+|---|---|
+| `snapshot_create` | Snapshot a folder (optional label). |
+| `snapshot_list` | Snapshots of a folder, oldest first. |
+| `diff_files` | Changed files between two points (default: latest snapshot → now) with status and +/- counts. |
+| `diff_file` | Unified diff of one file, or of all changed files. |
+| `snapshot_delete` | Delete a snapshot and free the space only it used. |
+
+Only absolute folder paths are accepted, a snapshot of one folder can't be compared with another folder, and only paths that the comparison reports are ever read. Output is capped at 200 KB.
+
+## CLITrigger extension
+
+> Needs a CLITrigger version with extension support (Settings → Extensions). That support is not in a CLITrigger release yet.
+
+```bash
+cd packages/clitrigger
+npm run build                 # → dist-extension/snapdiff/
+cd dist-extension/snapdiff && npm pack
+```
+
+In CLITrigger: **Settings (bottom left) → Extensions → .tgz file** → choose `snapdiff-clitrigger-<version>.tgz`, turn it on, restart. The session window's **Diff** button then shows what the session changed since it started, in any project folder.
+
+- The baseline snapshot is taken right before the CLI process starts (CLITrigger waits up to 3 s for it), so the CLI's first edits are never baked into the baseline.
+- 📷 captures a point in time; each capture becomes a page ("since capture #n").
+- Narrow panel: file list on top + unified view. Wide (≥ 900 px): file list on the left + split view.
+- Settings (app-wide, overridable per project): ignore patterns, max file size, default view; snapshot store folder (app-wide).
+- MCP tools inside CLITrigger: `snapdiff_changed_files`, `snapdiff_diff`, `snapdiff_capture` (by session id).
+
+| Docked | Wide |
+|---|---|
+| ![docked](docs/images/clitrigger-panel-docked.png) | ![wide](docs/images/clitrigger-panel-wide.png) |
+
+## Library use
+
+```ts
+import { compareManifests, diffText } from '@snapdiff/core';
+import { openStore } from '@snapdiff/core/node';
+import { DiffView } from '@snapdiff/react';
+import '@snapdiff/react/styles.css';
+
+const store = openStore('/somewhere/outside/the/folder');
+const base = await store.snapshot('/my/folder');
+// … later …
+const now = await store.scan('/my/folder');
+const changed = compareManifests(base, now);          // [{ path, status: 'A'|'M'|'D', binary, tooLarge }]
+const diff = diffText(oldText, newText);              // hunks with line numbers + word segments
+// <DiffView diff={diff} oldText={oldText} mode="split" />
+```
+
+`examples/playground` (`cd examples/playground && npx vite`) renders two sample folders side by side.
+
+## How it works
+
+- **Snapshots**: every file's content is stored once by SHA-256 (gzip), and a snapshot is a JSON manifest of path → hash. Unchanged files are not re-hashed (size + mtime stat cache, with a racy-write window like git's).
+- **Ignores**: `.git`, `.svn`, `.hg`, `node_modules`, `dist`, `build`, … plus every `.gitignore` in the tree, plus your own patterns. Files over the size limit (default 2 MiB) are tracked by hash only.
+- **Diff**: line diff via [jsdiff](https://github.com/kpdecker/jsdiff); word highlights only on paired lines that are actually similar; whitespace-insensitive mode matches `git diff -w`.
+
+## License
+
+[MIT](LICENSE)

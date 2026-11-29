@@ -25,5 +25,5 @@ export function count(items: string[]) {
   return items.length;
 }
 
-// - **[CodeVetter](https://github.com/Codevetter/codevetter)** Execution-backed verification for AI-written changes: proves a change satisfies its requested task by running the evidence checks locally and recording inspectable, source-bound receipts.
+// Long comment line to show wrapping: the list keeps every item it receives, filters them by the search string on each render, and shows a loading hint while the first page of results is still on its way from the server.
 export const END = true;
