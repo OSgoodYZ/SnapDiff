@@ -195,7 +195,8 @@ describe('safety and paths', () => {
 
   test('keys use forward slashes and root is normalized', async () => {
     write('a/b/c.txt', 'x');
-    const r = await scanWorkingTree(root.replace(/\//g, '\\'));
+    // Backslashes are separators only on Windows; elsewhere they are part of a file name.
+    const r = await scanWorkingTree(process.platform === 'win32' ? root.replace(/\//g, '\\') : root);
     expect(Object.keys(r.files)).toEqual(['a/b/c.txt']);
     expect(r.root).not.toContain('\\');
   });
