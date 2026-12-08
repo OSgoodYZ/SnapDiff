@@ -82,6 +82,8 @@ The session window's **Diff** button then shows what the session changed since i
 
 - The baseline snapshot is taken right before the CLI process starts (CLITrigger waits up to 3 s for it), so the CLI's first edits are never baked into the baseline.
 - 📷 captures a point in time; each capture becomes a page ("since capture #n").
+- **Snapshot | Git | SVN** (one at a time, remembered per project): Git compares the folder with `HEAD` or any ref you type (branch, tag, hash); SVN with the working copy's `BASE` (offline) or a revision number you type (`1200` / `r1200`, needs the server). Uses the `git` / `svn` command line; a mode is off when the folder isn't that kind of working copy. Captures, patch copy and +/− counts are snapshot-only.
+- File list: flat or grouped by folder (single-child folders merged), with *Unversioned*, *Locally deleted* and (optionally, Git/SVN) *Ignored* sections.
 - Narrow panel: file list on top + unified view. Wide (≥ 900 px): file list on the left + split view.
 - Settings (app-wide, overridable per project): ignore patterns, max file size, default view; snapshot store folder (app-wide).
 - MCP tools inside CLITrigger: `snapdiff_changed_files`, `snapdiff_diff`, `snapdiff_capture` (by session id).

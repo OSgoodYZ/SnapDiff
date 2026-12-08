@@ -1,15 +1,26 @@
 // SnapDiff's session panel inside CLITrigger (bundled to client.js).
 // `react` resolves to the host's React through src/shims (see vite.client.config.ts).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { diffText, type ChangedFile } from '@snapdiff/core';
+import { diffText } from '@snapdiff/core';
 import { DiffView, FileList, type FileListItem, type Labels, type ViewMode } from '@snapdiff/react';
 import baseCss from '@snapdiff/react/styles.css?inline';
 import type { SessionPanelProps } from './host-types.js';
 
 interface Capture { seq: number; id: string; at: string }
 interface Pages { baseAt: string; captures: Capture[] }
-interface ChangesResponse extends Pages { files: Array<ChangedFile & { additions?: number; deletions?: number }>; truncated: boolean }
+interface ChangesResponse extends Partial<Pages> { files: FileListItem[]; truncated: boolean; base?: string }
 interface FileContents { path: string; status: string; binary: boolean; tooLarge: boolean; oldText: string; newText: string }
+
+/** What the panel compares with: the session-start snapshot, a git commit or an svn revision. */
+type Source = 'snapshot' | 'git' | 'svn';
+const SOURCES: Source[] = ['snapshot', 'git', 'svn'];
+/** Per-project panel choices; `git` / `svn` hold the typed base (empty = HEAD / BASE). */
+interface Prefs { source: Source; git: string; svn: string; tree: boolean; ignored: boolean }
+const DEFAULT_PREFS: Prefs = { source: 'snapshot', git: '', svn: '', tree: true, ignored: false };
+const prefsKey = (projectId: string) => `snapdiff:prefs:${projectId}`;
+function loadPrefs(projectId: string): Prefs {
+  try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem(prefsKey(projectId)) ?? '{}') }; } catch { return DEFAULT_PREFS; }
+}
 
 /** Below this panel width the file list stacks on top and the view defaults to unified. */
 const WIDE_PX = 900;
@@ -20,12 +31,16 @@ const TEXT = {
     copied: 'Patch copied', refresh: 'Refresh', close: 'Close', split: 'Split', unified: 'Unified', wrap: 'Wrap',
     loading: 'Loading…', noChanges: 'No changes since this point', truncatedScan: 'Folder has too many files; some are not compared.',
     binary: 'Binary file — not shown', tooLarge: 'File too large to diff',
+    source: { snapshot: 'Snapshot', git: 'Git', svn: 'SVN' }, notWorkingCopy: 'This folder is not a working copy of this kind',
+    base: 'Base', tree: 'Group by folder', showIgnored: 'Show ignored files', ignoredFile: 'Ignored — not compared',
   },
   ko: {
     title: 'Diff', files: (n: number) => `${n}개 파일`, fromStart: '시작부터', capture: '지금 상태 캡처', copyPatch: '패치 복사',
     copied: '패치를 복사했습니다', refresh: '새로고침', close: '닫기', split: '분할', unified: '통합', wrap: '줄바꿈',
     loading: '불러오는 중…', noChanges: '이 시점 이후 바뀐 파일이 없습니다', truncatedScan: '파일이 너무 많아 일부는 비교하지 않았습니다.',
     binary: '바이너리 파일 — 표시하지 않음', tooLarge: '파일이 너무 커서 비교하지 않음',
+    source: { snapshot: '스냅샷', git: 'Git', svn: 'SVN' }, notWorkingCopy: '이 폴더는 해당 작업 사본이 아닙니다',
+    base: '기준', tree: '폴더별로 보기', showIgnored: '무시된 파일 표시', ignoredFile: '무시된 항목 — 비교하지 않음',
   },
 };
 
@@ -35,6 +50,8 @@ const viewLabels: Record<'en' | 'ko', Partial<Labels>> = {
     split: '분할', unified: '통합', wrap: '줄바꿈', noChanges: '변경 없음', eolOnly: '줄 끝 문자만 바뀜',
     truncated: '변경이 너무 많아 숨겼습니다.', showAnyway: '그래도 보기', noFiles: '바뀐 파일 없음',
     expandDown: '아래로 펼치기', expandUp: '위로 펼치기', expandAll: (n) => `${n}줄 모두 펼치기`,
+    fileCount: (n) => `${n}개 파일`,
+    sections: { changes: '변경', unversioned: '버전 관리되지 않는 파일', missing: '로컬에서 삭제된 파일', ignored: '무시된 파일' },
   },
 };
 
@@ -75,6 +92,13 @@ const HOST_CSS = `
 .sdx-note { padding: 20px; text-align: center; color: var(--color-text-muted); }
 .sdx-warn { padding: 4px 10px; font-size: 11px; color: var(--sd-mod-text); border-bottom: 1px solid var(--color-border); }
 .sdx .sd-file { font-size: 12px; padding: 3px 10px; }
+.sdx .sd-dir { font-size: 12px; padding-top: 3px; padding-bottom: 3px; }
+.sdx-modes { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 4px 10px; border-bottom: 1px solid var(--color-border); flex-shrink: 0; }
+.sdx .sd-button:disabled { opacity: .4; cursor: default; }
+.sdx-input { width: 110px; padding: 2px 6px; font-size: 11px; font-family: ui-monospace, Consolas, monospace; color: var(--color-text-primary);
+  background: var(--color-bg-card); border: 1px solid var(--color-border); border-radius: 5px; }
+.sdx-input:focus { outline: none; border-color: var(--color-accent); }
+.sdx-icon[aria-pressed="true"] { color: var(--color-accent); background: var(--color-bg-hover); }
 `;
 
 let cssInjected = false;
@@ -92,11 +116,13 @@ const ICON = {
   copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
   refresh: 'M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5',
   close: 'M18 6 6 18M6 6l12 12',
+  tree: 'M21 12h-8M21 6H8M21 18h-8M3 6v4c0 1.1.9 2 2 2h3M3 10v6c0 1.1.9 2 2 2h3',
+  eye: 'M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
 };
 
-function IconButton({ d, label, onClick, disabled, spin }: { d: string; label: string; onClick: () => void; disabled?: boolean; spin?: boolean }) {
+function IconButton({ d, label, onClick, disabled, spin, pressed }: { d: string; label: string; onClick: () => void; disabled?: boolean; spin?: boolean; pressed?: boolean }) {
   return (
-    <button type="button" className="sdx-icon" title={label} aria-label={label} onClick={onClick} disabled={disabled}>
+    <button type="button" className="sdx-icon" title={label} aria-label={label} onClick={onClick} disabled={disabled} aria-pressed={pressed}>
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
         style={spin ? { animation: 'spin 1s linear infinite' } : undefined}><path d={d} /></svg>
     </button>
@@ -115,6 +141,16 @@ function useWidth(ref: React.RefObject<HTMLDivElement | null>): number {
   return w;
 }
 
+/** Git ref / svn revision field; applies on Enter or when it loses focus. */
+function BaseInput({ value, placeholder, label, onCommit }: { value: string; placeholder: string; label: string; onCommit: (v: string) => void }) {
+  const [draft, setDraft] = useState(value);
+  return (
+    <input className="sdx-input" value={draft} placeholder={placeholder} aria-label={label} title={label} spellCheck={false}
+      onChange={(e) => setDraft(e.target.value)} onBlur={() => onCommit(draft.trim())}
+      onKeyDown={(e) => { if (e.key === 'Enter') onCommit(draft.trim()); else if (e.key === 'Escape') setDraft(value); }} />
+  );
+}
+
 function SnapDiffPanel(props: SessionPanelProps) {
   const { sessionId, projectId, fetchJson, lang } = props;
   const T = TEXT[lang];
@@ -128,6 +164,7 @@ function SnapDiffPanel(props: SessionPanelProps) {
   const [truncatedScan, setTruncatedScan] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [contents, setContents] = useState<FileContents | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -135,11 +172,35 @@ function SnapDiffPanel(props: SessionPanelProps) {
   const [userMode, setUserMode] = useState<ViewMode | null>(null);
   const [wrap, setWrap] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [prefs, setPrefs] = useState<Prefs>(() => loadPrefs(projectId));
+  const [vcs, setVcs] = useState<Record<'git' | 'svn', boolean> | null>(null);
+  const [baseLabel, setBaseLabel] = useState<string | null>(null);
 
   const configured = props.settings.defaultMode;
   const mode: ViewMode = userMode ?? (configured === 'split' || configured === 'unified' ? configured : wide ? 'split' : 'unified');
-  const q = from === 'base' ? '' : `from=${encodeURIComponent(from)}`;
+  // A saved git / svn choice falls back to the snapshot when the folder isn't that kind of working copy.
+  const source: Source = prefs.source !== 'snapshot' && vcs?.[prefs.source] ? prefs.source : 'snapshot';
+  const query = new URLSearchParams();
+  if (source === 'snapshot') {
+    if (from !== 'base') query.set('from', from);
+  } else {
+    query.set('mode', source);
+    if (prefs[source]) query.set('base', prefs[source]);
+    if (prefs.ignored) query.set('ignored', '1');
+  }
+  const q = query.toString();
   const refresh = useCallback(() => setNonce((n) => n + 1), []);
+  const updatePrefs = (patch: Partial<Prefs>) => setPrefs((p) => ({ ...p, ...patch }));
+
+  useEffect(() => { localStorage.setItem(prefsKey(projectId), JSON.stringify(prefs)); }, [projectId, prefs]);
+
+  useEffect(() => {
+    let alive = true;
+    fetchJson<Record<'git' | 'svn', boolean>>(`sessions/${sessionId}/vcs`)
+      .then((v) => { if (alive) setVcs(v); })
+      .catch(() => { if (alive) setVcs({ git: false, svn: false }); });
+    return () => { alive = false; };
+  }, [fetchJson, sessionId]);
 
   // Live refresh on file changes (host coalesces events at ~500ms).
   useEffect(() => {
@@ -150,33 +211,43 @@ function SnapDiffPanel(props: SessionPanelProps) {
   }, [projectId, refresh]);
 
   useEffect(() => {
+    if (!vcs) return; // the source isn't settled until we know which working copies the folder is
     let alive = true;
     setLoading(true);
     fetchJson<ChangesResponse>(`sessions/${sessionId}/changes${q ? `?${q}` : ''}`)
       .then((r) => {
         if (!alive) return;
         setError(null);
-        setPages({ baseAt: r.baseAt, captures: r.captures });
+        if (r.baseAt && r.captures) setPages({ baseAt: r.baseAt, captures: r.captures });
+        setBaseLabel(r.base ?? null);
         setFiles(r.files);
         setTruncatedScan(r.truncated);
-        setSelected((prev) => (prev && r.files.some((f) => f.path === prev) ? prev : r.files[0]?.path ?? null));
+        const first = r.files.find((f) => f.section !== 'ignored')?.path ?? null;
+        setSelected((prev) => (prev && r.files.some((f) => f.path === prev) ? prev : first));
       })
-      .catch((e: Error) => { if (alive) setError(e.message); })
+      .catch((e: Error) => { if (alive) { setError(e.message); setFiles([]); } })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [fetchJson, sessionId, q, nonce]);
+  }, [fetchJson, sessionId, q, nonce, vcs]);
+
+  const file = files.find((f) => f.path === selected);
+  const skipFile = !file || file.section === 'ignored';
 
   useEffect(() => {
-    if (!selected) { setContents(null); return; }
+    setFileError(null);
+    if (!selected || skipFile) { setContents(null); return; }
     let alive = true;
-    const params = new URLSearchParams({ path: selected, ...(from === 'base' ? {} : { from }) });
+    const params = new URLSearchParams(q);
+    params.set('path', selected);
     fetchJson<FileContents>(`sessions/${sessionId}/file?${params}`)
       .then((c) => { if (alive) setContents(c); })
-      .catch(() => { if (alive) setContents(null); });
+      .catch((e: Error) => { if (alive) { setContents(null); setFileError(e.message); } });
     return () => { alive = false; };
-  }, [fetchJson, sessionId, selected, from, nonce]);
+  }, [fetchJson, sessionId, selected, skipFile, q, nonce]);
 
+  const loaded = contents?.path === selected ? contents : null;
   const diff = useMemo(() => (contents && !contents.binary && !contents.tooLarge ? diffText(contents.oldText, contents.newText) : null), [contents]);
+  const counted = files.some((f) => f.additions !== undefined || f.deletions !== undefined);
   const totals = files.reduce((n, f) => [n[0] + (f.additions ?? 0), n[1] + (f.deletions ?? 0)], [0, 0]);
 
   const capture = async () => {
@@ -204,33 +275,59 @@ function SnapDiffPanel(props: SessionPanelProps) {
   };
 
   const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const file = files.find((f) => f.path === selected);
+  const note = (text: string) => <div className="sdx-note">{text}</div>;
 
   let view: React.ReactNode;
-  if (error) view = <div className="sdx-note">{error}</div>;
-  else if (!file) view = <div className="sdx-note">{loading ? T.loading : T.noChanges}</div>;
-  else if (file.binary) view = <div className="sdx-note">{T.binary}</div>;
-  else if (file.tooLarge) view = <div className="sdx-note">{T.tooLarge}</div>;
-  else if (!diff || contents?.path !== selected) view = <div className="sdx-note">{T.loading}</div>;
-  else view = <DiffView diff={diff} oldText={contents.oldText} mode={mode} wrap={wrap} labels={viewLabels[lang]} />;
+  if (error) view = note(error);
+  else if (!file) view = note(loading ? T.loading : T.noChanges);
+  else if (file.section === 'ignored') view = note(T.ignoredFile);
+  else if (fileError) view = note(fileError);
+  else if (file.binary || loaded?.binary) view = note(T.binary);
+  else if (file.tooLarge || loaded?.tooLarge) view = note(T.tooLarge);
+  else if (!diff || !loaded) view = note(T.loading);
+  else view = <DiffView diff={diff} oldText={loaded.oldText} mode={mode} wrap={wrap} labels={viewLabels[lang]} />;
 
   return (
     <div ref={rootRef} className="sd-root sdx">
       <div className="sdx-bar">
         <span className="sdx-title">{T.title}</span>
         <span className="sdx-meta">
-          {T.files(files.length)}{' '}
-          <span style={{ color: 'var(--sd-add-text)' }}>+{totals[0]}</span>{' '}
-          <span style={{ color: 'var(--sd-del-text)' }}>−{totals[1]}</span>
+          {T.files(files.length)}
+          {counted && <>{' '}
+            <span style={{ color: 'var(--sd-add-text)' }}>+{totals[0]}</span>{' '}
+            <span style={{ color: 'var(--sd-del-text)' }}>−{totals[1]}</span>
+          </>}
           {copied && ` · ${T.copied}`}
         </span>
         <span className="sdx-spacer" />
-        <IconButton d={ICON.camera} label={T.capture} onClick={capture} disabled={busy} />
-        <IconButton d={ICON.copy} label={T.copyPatch} onClick={copyPatch} disabled={!files.length} />
+        {source === 'snapshot' && <>
+          <IconButton d={ICON.camera} label={T.capture} onClick={capture} disabled={busy} />
+          <IconButton d={ICON.copy} label={T.copyPatch} onClick={copyPatch} disabled={!files.length} />
+        </>}
         <IconButton d={ICON.refresh} label={T.refresh} onClick={refresh} spin={loading} />
         <IconButton d={ICON.close} label={T.close} onClick={props.onClose} />
       </div>
-      {pages && pages.captures.length > 0 && (
+      <div className="sdx-modes">
+        <div className="sd-segmented" role="group">
+          {SOURCES.map((s) => {
+            const available = s === 'snapshot' || !!vcs?.[s];
+            return (
+              <button key={s} type="button" className="sd-button" aria-pressed={source === s} disabled={!available}
+                title={available ? undefined : T.notWorkingCopy} onClick={() => updatePrefs({ source: s })}>{T.source[s]}</button>
+            );
+          })}
+        </div>
+        {source !== 'snapshot' && <>
+          <BaseInput key={source} value={prefs[source]} placeholder={source === 'git' ? 'HEAD' : 'BASE'} label={T.base}
+            onCommit={(v) => { if (v !== prefs[source]) updatePrefs(source === 'git' ? { git: v } : { svn: v }); }} />
+          {baseLabel && <span className="sdx-meta">{baseLabel}</span>}
+        </>}
+        <span className="sdx-spacer" />
+        <IconButton d={ICON.tree} label={T.tree} pressed={prefs.tree} onClick={() => updatePrefs({ tree: !prefs.tree })} />
+        <IconButton d={ICON.eye} label={T.showIgnored} pressed={source !== 'snapshot' && prefs.ignored} disabled={source === 'snapshot'}
+          onClick={() => updatePrefs({ ignored: !prefs.ignored })} />
+      </div>
+      {source === 'snapshot' && pages && pages.captures.length > 0 && (
         <div className="sdx-chips">
           <button type="button" className="sdx-chip" aria-pressed={from === 'base'} onClick={() => setFrom('base')}>{T.fromStart}</button>
           {pages.captures.map((c) => (
@@ -244,7 +341,7 @@ function SnapDiffPanel(props: SessionPanelProps) {
       <div className="sdx-body" data-wide={wide ? 'true' : 'false'}>
         {files.length > 0 && (
           <div className="sdx-list">
-            <FileList files={files} selected={selected} onSelect={setSelected} labels={viewLabels[lang]} />
+            <FileList files={files} selected={selected} onSelect={setSelected} tree={prefs.tree} labels={viewLabels[lang]} />
           </div>
         )}
         <div className="sdx-main">

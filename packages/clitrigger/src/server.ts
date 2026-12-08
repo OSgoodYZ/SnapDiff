@@ -3,6 +3,7 @@ import type { Request, Response } from 'express';
 import { toUnifiedPatch } from '@snapdiff/core';
 import type { ExtensionContext } from './host-types.js';
 import { SessionDiffs, type SessionState } from './sessions.js';
+import { detectVcs, listVcs, vcsFileContents, type VcsMode } from './vcs.js';
 
 export function activate(ctx: ExtensionContext): void {
   const scanOptions = (projectId?: string) => ({
@@ -14,10 +15,15 @@ export function activate(ctx: ExtensionContext): void {
   ctx.sessions.onStart((s) => diffs.onSessionStart(s.id, s.projectId, s.workDir));
   ctx.sessions.onDeleted((id) => diffs.deleteSession(id));
 
-  /** Session + its diff state; sessions that predate the install get a baseline now. */
-  async function resolve(sessionId: string): Promise<{ projectId: string; state: SessionState }> {
+  function sessionOf(sessionId: string) {
     const session = ctx.sessions.get(sessionId);
     if (!session) throw Object.assign(new Error('Session not found'), { status: 404 });
+    return session;
+  }
+
+  /** Session + its diff state; sessions that predate the install get a baseline now. */
+  async function resolve(sessionId: string): Promise<{ projectId: string; state: SessionState }> {
+    const session = sessionOf(sessionId);
     return { projectId: session.projectId, state: await diffs.ensureState(session.id, session.projectId, session.workDir) };
   }
 
@@ -28,8 +34,24 @@ export function activate(ctx: ExtensionContext): void {
   };
   const fromParam = (req: Request) => (typeof req.query.from === 'string' && req.query.from ? req.query.from : undefined);
   const pages = (s: SessionState) => ({ baseAt: s.baseAt, captures: s.captures });
+  /** ?mode=git|svn compares with a commit / revision (?base=, default HEAD / BASE); no mode = the session snapshot. */
+  const vcsParams = (req: Request) => ({
+    mode: req.query.mode === 'git' || req.query.mode === 'svn' ? (req.query.mode as VcsMode) : null,
+    base: typeof req.query.base === 'string' ? req.query.base : undefined,
+    ignored: req.query.ignored === '1',
+  });
+
+  ctx.router.get('/sessions/:id/vcs', handle(async (req, res) => {
+    res.json(await detectVcs(sessionOf(req.params.id).workDir));
+  }));
 
   ctx.router.get('/sessions/:id/changes', handle(async (req, res) => {
+    const vcs = vcsParams(req);
+    if (vcs.mode) {
+      const { files, truncated, base } = await listVcs(vcs.mode, sessionOf(req.params.id).workDir, vcs.base, vcs.ignored);
+      res.json({ files, truncated, base });
+      return;
+    }
     const { projectId, state } = await resolve(req.params.id);
     const { files, truncated } = await diffs.listChanges(state, projectId, fromParam(req));
     res.json({ ...pages(state), files, truncated });
@@ -37,8 +59,16 @@ export function activate(ctx: ExtensionContext): void {
 
   ctx.router.get('/sessions/:id/file', handle(async (req, res) => {
     const rel = typeof req.query.path === 'string' ? req.query.path : '';
-    const { projectId, state } = await resolve(req.params.id);
-    const contents = rel ? await diffs.fileContents(state, projectId, rel, fromParam(req)) : null;
+    const vcs = vcsParams(req);
+    let contents;
+    if (vcs.mode) {
+      const session = sessionOf(req.params.id);
+      const maxFileBytes = ctx.settings.get<number>('maxFileBytes', session.projectId) ?? 2 * 1024 * 1024;
+      contents = rel ? await vcsFileContents(vcs.mode, session.workDir, vcs.base, rel, maxFileBytes) : null;
+    } else {
+      const { projectId, state } = await resolve(req.params.id);
+      contents = rel ? await diffs.fileContents(state, projectId, rel, fromParam(req)) : null;
+    }
     if (!contents) { res.status(404).json({ error: 'File has no changes' }); return; }
     res.json(contents);
   }));
