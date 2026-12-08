@@ -119,9 +119,10 @@ const diff = diffText(oldText, newText);              // hunks with line numbers
 
 ## Releasing the CLITrigger extension
 
-1. Bump `version` in `packages/clitrigger/package.json`.
-2. `npm run release:extension` → `packages/clitrigger/release/snapdiff-clitrigger-<version>.zip` (one top-level `snapdiff/` folder).
-3. Tag `v<version>`, push the tag, and create a GitHub Release for it with that zip attached. CLITrigger picks the release asset whose name contains `clitrigger`.
+1. Bump `version` in `packages/clitrigger/package.json` and commit.
+2. Tag `v<version>` and push the tag. The `Release CLITrigger extension` workflow checks the tag matches the version, runs the tests, builds `snapdiff-clitrigger-<version>.zip` (one top-level `snapdiff/` folder) and creates the GitHub Release with it attached. CLITrigger picks the release asset whose name contains `clitrigger`.
+
+`npm run release:extension` builds the same zip locally (`packages/clitrigger/release/`).
 
 ## License
 

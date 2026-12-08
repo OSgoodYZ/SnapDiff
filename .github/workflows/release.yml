@@ -1,0 +1,30 @@
+# Pushing a tag v<version> publishes the CLITrigger extension: tests, builds the
+# zip and creates the GitHub Release with it attached (CLITrigger installs and
+# updates SnapDiff from that release).
+name: Release CLITrigger extension
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Tag must match the extension version
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./packages/clitrigger/package.json').version")"
+      - run: npm test
+      - run: npm run release:extension
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" packages/clitrigger/release/snapdiff-clitrigger-*.zip --title "$GITHUB_REF_NAME" --generate-notes
