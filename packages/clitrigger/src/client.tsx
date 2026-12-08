@@ -36,8 +36,11 @@ const TEXT = {
     binary: 'Binary file — not shown', tooLarge: 'File too large to diff',
     source: { snapshot: 'Snapshot', git: 'Git', svn: 'SVN' }, notWorkingCopy: 'This folder is not a working copy of this kind',
     base: 'Base', tree: 'Group by folder', showIgnored: 'Show ignored files', ignoredFile: 'Ignored — not compared',
-    excludeFile: 'Exclude this file', excludeFolder: (d: string) => `Exclude folder ${d}/`, excludeExt: (e: string) => `Exclude *.${e}`,
-    versionedNote: 'Versioned changes are always shown', excluded: (p: string) => `Excluded ${p} (undo: Settings → Extensions)`,
+    excludeFile: (n: number) => (n === 1 ? 'Exclude this file' : `Exclude ${n} selected files`),
+    excludeFolder: (ds: string[]) => (ds.length === 1 ? `Exclude folder ${ds[0]}/` : `Exclude ${ds.length} folders`),
+    excludeExt: (es: string[]) => (es.length <= 3 ? `Exclude ${es.map((e) => `*.${e}`).join(', ')}` : `Exclude ${es.length} extensions`),
+    versionedNote: 'Versioned changes are always shown',
+    excluded: (ps: string[]) => `Excluded ${ps.length === 1 ? ps[0] : `${ps.length} patterns`} (undo: Settings → Extensions)`,
   },
   ko: {
     title: 'Diff', files: (n: number) => `${n}개 파일`, fromStart: '시작부터', capture: '지금 상태 캡처', copyPatch: '패치 복사',
@@ -46,8 +49,11 @@ const TEXT = {
     binary: '바이너리 파일 — 표시하지 않음', tooLarge: '파일이 너무 커서 비교하지 않음',
     source: { snapshot: '스냅샷', git: 'Git', svn: 'SVN' }, notWorkingCopy: '이 폴더는 해당 작업 사본이 아닙니다',
     base: '기준', tree: '폴더별로 보기', showIgnored: '무시된 파일 표시', ignoredFile: '무시된 항목 — 비교하지 않음',
-    excludeFile: '이 파일 제외', excludeFolder: (d: string) => `폴더 제외: ${d}/`, excludeExt: (e: string) => `확장자 제외: *.${e}`,
-    versionedNote: '버전 관리되는 변경은 항상 표시됩니다', excluded: (p: string) => `${p} 제외함 (해제: 설정 → 확장)`,
+    excludeFile: (n: number) => (n === 1 ? '이 파일 제외' : `선택한 파일 ${n}개 제외`),
+    excludeFolder: (ds: string[]) => (ds.length === 1 ? `폴더 제외: ${ds[0]}/` : `폴더 ${ds.length}개 제외`),
+    excludeExt: (es: string[]) => (es.length <= 3 ? `확장자 제외: ${es.map((e) => `*.${e}`).join(', ')}` : `확장자 ${es.length}개 제외`),
+    versionedNote: '버전 관리되는 변경은 항상 표시됩니다',
+    excluded: (ps: string[]) => `${ps.length === 1 ? ps[0] : `패턴 ${ps.length}개`} 제외함 (해제: 설정 → 확장)`,
   },
 };
 
@@ -220,15 +226,16 @@ const literal = (p: string) => p.replace(/[*?[\]\\]/g, '\\$&');
  * Settings → Extensions uses; not part of the extension contract). A project value replaces the
  * app-wide one, so the new list starts from the effective value.
  */
-async function addIgnorePattern(projectId: string, pattern: string): Promise<void> {
+async function addIgnorePatterns(projectId: string, patterns: string[]): Promise<void> {
   const url = `/api/extensions/snapdiff/settings?projectId=${encodeURIComponent(projectId)}`;
   const got = await fetch(url, { credentials: 'include' });
   if (!got.ok) throw new Error(`settings: HTTP ${got.status}`);
   const current: string[] = (await got.json()).effective?.ignore ?? [];
-  if (current.includes(pattern)) return;
+  const added = patterns.filter((p) => !current.includes(p));
+  if (!added.length) return;
   const put = await fetch(url, {
     method: 'PUT', credentials: 'include', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ values: { ignore: [...current, pattern] } }),
+    body: JSON.stringify({ values: { ignore: [...current, ...added] } }),
   });
   if (!put.ok) throw new Error((await put.json().catch(() => null))?.error ?? `settings: HTTP ${put.status}`);
 }
@@ -377,10 +384,10 @@ function SnapDiffPanel(props: SessionPanelProps) {
     }
   };
 
-  const exclude = async (pattern: string) => {
+  const exclude = async (patterns: string[]) => {
     try {
-      await addIgnorePattern(projectId, pattern);
-      setNotice(T.excluded(pattern));
+      await addIgnorePatterns(projectId, patterns);
+      setNotice(T.excluded(patterns));
       refresh();
     } catch (e) {
       setNotice((e as Error).message);
@@ -391,18 +398,22 @@ function SnapDiffPanel(props: SessionPanelProps) {
   // Snapshot mode hides any path; git / svn modes hide only unversioned files (versioned changes stay listed).
   const menuOf = (t: FileListTarget): { items: MenuItem[]; note?: string } | null => {
     if (t.group === 'ignored') return null;
-    const allowed = source === 'snapshot' || t.group === 'unversioned';
-    const on = (pattern: string) => (allowed ? () => void exclude(pattern) : undefined);
-    const path = t.path.replace(/\/$/, '');
-    const note = allowed ? undefined : T.versionedNote;
-    if (t.kind === 'dir' || t.path.endsWith('/')) return { items: [{ label: T.excludeFolder(path), onSelect: on(`/${literal(path)}/`) }], note };
-    const slash = path.lastIndexOf('/');
-    const name = path.slice(slash + 1);
-    const dot = name.lastIndexOf('.');
-    const items: MenuItem[] = [{ label: T.excludeFile, onSelect: on(`/${literal(path)}`) }];
-    if (slash > 0) items.push({ label: T.excludeFolder(path.slice(0, slash)), onSelect: on(`/${literal(path.slice(0, slash))}/`) });
-    if (dot > 0) items.push({ label: T.excludeExt(name.slice(dot + 1)), onSelect: on(`*.${literal(name.slice(dot + 1))}`) });
-    return { items, note };
+    if (t.kind === 'dir') {
+      const allowed = source === 'snapshot' || t.group === 'unversioned';
+      const patterns = [`/${literal(t.path)}/`];
+      return { items: [{ label: T.excludeFolder([t.path]), onSelect: allowed ? () => void exclude(patterns) : undefined }], note: allowed ? undefined : T.versionedNote };
+    }
+    const all = (t.items ?? []).filter((f) => f.section !== 'ignored');
+    const usable = source === 'snapshot' ? all : all.filter((f) => f.section === 'unversioned');
+    const paths = (usable.length ? usable : all).map((f) => f.path);
+    const on = (patterns: string[]) => (usable.length ? () => void exclude(patterns) : undefined);
+    const unique = (list: string[]) => [...new Set(list.filter(Boolean))];
+    const dirs = unique(paths.map((p) => p.slice(0, Math.max(0, p.lastIndexOf('/')))));
+    const exts = unique(paths.map((p) => { const name = p.slice(p.lastIndexOf('/') + 1); const dot = name.lastIndexOf('.'); return dot > 0 ? name.slice(dot + 1) : ''; }));
+    const items: MenuItem[] = [{ label: T.excludeFile(paths.length), onSelect: on(paths.map((p) => `/${literal(p)}`)) }];
+    if (dirs.length) items.push({ label: T.excludeFolder(dirs), onSelect: on(dirs.map((d) => `/${literal(d)}/`)) });
+    if (exts.length) items.push({ label: T.excludeExt(exts), onSelect: on(exts.map((e) => `*.${literal(e)}`)) });
+    return { items, note: usable.length < all.length ? T.versionedNote : undefined };
   };
   const openMenu = menu && menuOf(menu.target);
 

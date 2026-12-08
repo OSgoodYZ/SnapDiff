@@ -24,8 +24,11 @@ export interface FileListProps {
   labels?: Partial<Labels>;
 }
 
-/** A right-clicked row. `group`: 'changes', 'changelist:<name>', or a section ('unversioned', 'missing', 'ignored'). */
-export interface FileListTarget { kind: 'file' | 'dir'; path: string; group: string; item?: FileListItem }
+/**
+ * A right-clicked row. `group`: 'changes', 'changelist:<name>', or a section ('unversioned', 'missing', 'ignored').
+ * `items` (file rows): the selected files when the row is part of a Shift / Ctrl multi-selection, else that file.
+ */
+export interface FileListTarget { kind: 'file' | 'dir'; path: string; group: string; items?: FileListItem[] }
 
 export interface TreeDir { kind: 'dir'; name: string; path: string; count: number; children: TreeNode[] }
 export interface TreeFile { kind: 'file'; name: string; item: FileListItem }
@@ -83,6 +86,9 @@ function Chevron({ open }: { open: boolean }) {
 export function FileList({ files, selected, onSelect, tree = false, onContextMenu, labels }: FileListProps) {
   const L = { ...defaultLabels, ...labels };
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  // Shift / Ctrl multi-selection (empty: just `selected`); `anchor` is where a Shift range starts.
+  const [marked, setMarked] = useState<readonly string[]>([]);
+  const [anchor, setAnchor] = useState<string | null>(null);
   if (files.length === 0) return <div className="sd-message">{L.noFiles}</div>;
 
   const toggle = (key: string) => setCollapsed((prev) => {
@@ -92,13 +98,45 @@ export function FileList({ files, selected, onSelect, tree = false, onContextMen
   });
   const menu = (target: FileListTarget) => onContextMenu && ((e: MouseEvent) => { e.preventDefault(); onContextMenu(e, target); });
 
+  const byPath = new Map(files.map((f) => [f.path, f]));
+  const marks = marked.filter((p) => byPath.has(p)); // a refresh may have dropped some
+  const isSelected = (p: string) => (marks.length ? marks.includes(p) : p === selected);
+  const visible: string[] = []; // file rows in display order, filled while rendering below (Shift ranges)
+
+  const click = (e: MouseEvent, p: string) => {
+    if (e.shiftKey) {
+      const from = visible.indexOf(anchor ?? selected ?? p);
+      const to = visible.indexOf(p);
+      setMarked(from < 0 ? [p] : visible.slice(Math.min(from, to), Math.max(from, to) + 1));
+    } else if (e.ctrlKey || e.metaKey) {
+      const next = marks.length ? [...marks] : selected ? [selected] : [];
+      const at = next.indexOf(p);
+      setAnchor(p);
+      if (at >= 0) { next.splice(at, 1); setMarked(next); return; }
+      setMarked([...next, p]);
+    } else {
+      setMarked([]);
+      setAnchor(p);
+    }
+    onSelect(p);
+  };
+  const fileMenu = (f: FileListItem) => onContextMenu && ((e: MouseEvent) => {
+    e.preventDefault();
+    const inSelection = isSelected(f.path);
+    if (!inSelection) { setMarked([]); setAnchor(f.path); onSelect(f.path); }
+    const items = inSelection && marks.length > 1 ? marks.map((p) => byPath.get(p)!) : [f];
+    onContextMenu(e, { kind: 'file', path: f.path, group: groupOf(f), items });
+  });
+
   const fileRow = (f: FileListItem, depth: number, name?: string) => {
+    visible.push(f.path);
     const slash = f.path.replace(/\/$/, '').lastIndexOf('/');
     const letter = f.section ? SECTION_LETTER[f.section] : f.status;
+    const on = isSelected(f.path);
     return (
-      <li key={f.path} role="option" aria-selected={f.path === selected}>
-        <button type="button" className="sd-file" data-selected={f.path === selected} onClick={() => onSelect(f.path)} title={f.path}
-          onContextMenu={menu({ kind: 'file', path: f.path, group: groupOf(f), item: f })}
+      <li key={f.path} role="option" aria-selected={on}>
+        <button type="button" className="sd-file" data-selected={on} onClick={(e) => click(e, f.path)} title={f.path}
+          onContextMenu={fileMenu(f)}
           style={depth ? { paddingLeft: depth * INDENT_PX + 10 } : undefined}>
           <span className={`sd-status sd-status-${f.section === 'ignored' ? 'I' : f.status}`}>{letter}</span>
           <span className="sd-file-name">
@@ -145,7 +183,7 @@ export function FileList({ files, selected, onSelect, tree = false, onContextMen
   const order = ['changes', ...changelists, 'unversioned', 'missing', 'ignored'];
   const title = (g: string) => (g.startsWith(CHANGELIST) ? g.slice(CHANGELIST.length) : L.sections[g as keyof Labels['sections']]);
   return (
-    <ul className="sd-files" role="listbox" aria-label="Changed files">
+    <ul className="sd-files" role="listbox" aria-label="Changed files" aria-multiselectable="true">
       {!grouped ? group(files, 0, 'changes') : order.map((g) => {
         const items = files.filter((f) => groupOf(f) === g);
         if (!items.length) return null;

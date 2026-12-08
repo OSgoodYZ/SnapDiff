@@ -68,12 +68,35 @@ describe('FileList', () => {
     const targets: unknown[] = [];
     const files = [item('a.ts'), item('lib/x/b.ts', { status: 'A', section: 'unversioned' })];
     const { getByText } = render(
-      <FileList files={files} selected={null} onSelect={() => {}} tree onContextMenu={(_, t) => targets.push({ ...t, item: t.item?.path })} />);
+      <FileList files={files} selected={null} onSelect={() => {}} tree onContextMenu={(_, t) => targets.push({ ...t, items: t.items?.map((f) => f.path) })} />);
     expect(fireEvent.contextMenu(getByText('b.ts'))).toBe(false); // browser menu suppressed
     fireEvent.contextMenu(getByText('lib/x'));
     expect(targets).toEqual([
-      { kind: 'file', path: 'lib/x/b.ts', group: 'unversioned', item: 'lib/x/b.ts' },
-      { kind: 'dir', path: 'lib/x', group: 'unversioned', item: undefined },
+      { kind: 'file', path: 'lib/x/b.ts', group: 'unversioned', items: ['lib/x/b.ts'] },
+      { kind: 'dir', path: 'lib/x', group: 'unversioned', items: undefined },
     ]);
+  });
+
+  test('Shift selects a range in display order, Ctrl toggles; right-click on the selection reports all of it', () => {
+    const files = ['a.ts', 'b.ts', 'c.ts', 'd.ts'].map((p) => item(p));
+    let selected: string | null = 'a.ts';
+    const targets: string[][] = [];
+    const ui = () => <FileList files={files} selected={selected} onSelect={(p) => { selected = p; }}
+      onContextMenu={(_, t) => targets.push(t.items!.map((f) => f.path))} />;
+    const { getByText, rerender, container } = render(ui());
+    const marked = () => [...container.querySelectorAll('.sd-file[data-selected="true"]')].map((b) => (b as HTMLElement).title);
+    const click = (name: string, init?: object) => { fireEvent.click(getByText(name), init); rerender(ui()); };
+
+    click('c.ts', { shiftKey: true });
+    expect(marked()).toEqual(['a.ts', 'b.ts', 'c.ts']);
+    click('b.ts', { ctrlKey: true });
+    expect(marked()).toEqual(['a.ts', 'c.ts']);
+    fireEvent.contextMenu(getByText('c.ts'));
+    expect(targets.at(-1)).toEqual(['a.ts', 'c.ts']);
+
+    fireEvent.contextMenu(getByText('d.ts')); // outside the selection: selects just that file
+    rerender(ui());
+    expect(targets.at(-1)).toEqual(['d.ts']);
+    expect(marked()).toEqual(['d.ts']);
   });
 });
