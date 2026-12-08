@@ -24,6 +24,8 @@ function loadPrefs(projectId: string): Prefs {
 
 /** Below this panel width the file list stacks on top and the view defaults to unified. */
 const WIDE_PX = 900;
+/** Pause before re-listing for changes seen during a load, so a busy folder isn't listed back to back. */
+const LIVE_REFRESH_GAP_MS = 2000;
 
 const TEXT = {
   en: {
@@ -202,10 +204,18 @@ function SnapDiffPanel(props: SessionPanelProps) {
     return () => { alive = false; };
   }, [fetchJson, sessionId]);
 
-  // Live refresh on file changes (host coalesces events at ~500ms).
+  // Live refresh on file changes (host coalesces events at ~500ms). A list can take seconds (svn status
+  // on a big working copy) while an open editor keeps writing files: changes seen during a load are
+  // folded into one refresh after it, instead of restarting it each time (which never finishes).
+  const loadingRef = useRef(false);
+  const changedRef = useRef(false);
   useEffect(() => {
     props.sendWs({ type: 'git:watch', projectId });
-    const off = props.onWsEvent((ev) => { if (ev.type === 'git:changed' && ev.projectId === projectId) refresh(); });
+    const off = props.onWsEvent((ev) => {
+      if (ev.type !== 'git:changed' || ev.projectId !== projectId) return;
+      if (loadingRef.current) changedRef.current = true;
+      else refresh();
+    });
     return () => { off(); props.sendWs({ type: 'git:unwatch', projectId }); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, refresh]);
@@ -213,6 +223,8 @@ function SnapDiffPanel(props: SessionPanelProps) {
   useEffect(() => {
     if (!vcs) return; // the source isn't settled until we know which working copies the folder is
     let alive = true;
+    let again: ReturnType<typeof setTimeout> | undefined;
+    loadingRef.current = true;
     setLoading(true);
     fetchJson<ChangesResponse>(`sessions/${sessionId}/changes${q ? `?${q}` : ''}`)
       .then((r) => {
@@ -226,9 +238,17 @@ function SnapDiffPanel(props: SessionPanelProps) {
         setSelected((prev) => (prev && r.files.some((f) => f.path === prev) ? prev : first));
       })
       .catch((e: Error) => { if (alive) { setError(e.message); setFiles([]); } })
-      .finally(() => { if (alive) setLoading(false); });
-    return () => { alive = false; };
-  }, [fetchJson, sessionId, q, nonce, vcs]);
+      .finally(() => {
+        if (!alive) return;
+        setLoading(false);
+        loadingRef.current = false;
+        if (changedRef.current) {
+          changedRef.current = false;
+          again = setTimeout(refresh, LIVE_REFRESH_GAP_MS);
+        }
+      });
+    return () => { alive = false; clearTimeout(again); };
+  }, [fetchJson, sessionId, q, nonce, vcs, refresh]);
 
   const file = files.find((f) => f.path === selected);
   const skipFile = !file || file.section === 'ignored';

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { detectVcs, listVcs, vcsFileContents } from './vcs.js';
+import { coalesce, detectVcs, listVcs, vcsFileContents } from './vcs.js';
 
 let tmp: string;
 beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'snapdiff-vcs-')); });
@@ -16,6 +16,30 @@ const write = (root: string, rel: string, text: string) => {
 const summary = (files: Array<{ path: string; status: string; section?: string }>) =>
   files.map((f) => `${f.status} ${f.path}${f.section ? ` (${f.section})` : ''}`);
 const MAX = 1024 * 1024;
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe('coalesce', () => {
+  test('one run per key at a time; calls during a run share the next run', async () => {
+    let runs = 0;
+    const finish: Array<() => void> = [];
+    const run = () => new Promise<number>((resolve) => { const n = ++runs; finish.push(() => resolve(n)); });
+
+    const a = coalesce('k', run);
+    const b = coalesce('k', run);
+    const c = coalesce('k', run);
+    const other = coalesce('other', run);
+    expect(runs).toBe(2); // 'k' once, 'other' once
+    finish[0]();
+    expect(await a).toBe(1);
+    await tick();
+    expect(runs).toBe(3); // b and c started one more run, after a's
+    finish[2]();
+    expect([await b, await c]).toEqual([3, 3]);
+    finish[1]();
+    expect(await other).toBe(2);
+    expect(runs).toBe(3);
+  });
+});
 
 describe('git mode', () => {
   let repo: string;
@@ -51,6 +75,14 @@ describe('git mode', () => {
     expect(await vcsFileContents('git', repo, undefined, 'gone.txt', MAX)).toMatchObject({ status: 'D', oldText: 'g\n', newText: '' });
     expect(await vcsFileContents('git', repo, undefined, 'new/n.txt', MAX)).toMatchObject({ status: 'A', oldText: '', newText: 'n\n' });
     expect(await vcsFileContents('git', repo, undefined, 'sub/b.txt', MAX)).toBeNull();
+  });
+
+  test('a binary file on disk is reported as binary without text', async () => {
+    write(repo, 'tex.bin', 'old\0bytes');
+    git('add', 'tex.bin');
+    git('commit', '-q', '-m', 'bin');
+    write(repo, 'tex.bin', 'new\0bytes!');
+    expect(await vcsFileContents('git', repo, undefined, 'tex.bin', MAX)).toMatchObject({ status: 'M', binary: true, oldText: '', newText: '' });
   });
 
   test('compares with any ref, and from a subfolder with paths relative to it', async () => {

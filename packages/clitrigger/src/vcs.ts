@@ -62,15 +62,42 @@ export async function detectVcs(workDir: string): Promise<Record<VcsMode, boolea
 const recent = new Map<string, VcsList>();
 const recentKey = (mode: VcsMode, workDir: string, base: string | undefined) => `${mode}\0${workDir}\0${base?.trim() ?? ''}`;
 
-export async function listVcs(mode: VcsMode, workDir: string, base: string | undefined, ignored: boolean): Promise<VcsList> {
-  const list = mode === 'git' ? await gitList(workDir, base, ignored) : await svnList(workDir, base, ignored);
-  const changes = list.files.filter((f) => !f.section || f.section === 'missing');
-  const extra = list.files.filter((f) => f.section === 'unversioned' || f.section === 'ignored');
-  const files = [...changes, ...extra.slice(0, MAX_EXTRA_FILES)].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  const result = { ...list, files, truncated: extra.length > MAX_EXTRA_FILES };
-  recent.set(recentKey(mode, workDir, base), result);
-  return result;
+const running = new Map<string, Promise<unknown>>();
+const queued = new Map<string, Promise<unknown>>();
+
+/**
+ * One run per key at a time. A call made during a run waits for the next run (so it never
+ * gets a result from before the call), and every call made during that same run shares it.
+ */
+export function coalesce<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const current = running.get(key);
+  if (!current) {
+    const started = run().finally(() => running.delete(key));
+    running.set(key, started);
+    return started;
+  }
+  let next = queued.get(key) as Promise<T> | undefined;
+  if (!next) {
+    next = current.catch(() => undefined).then(() => { queued.delete(key); return coalesce(key, run); });
+    queued.set(key, next);
+  }
+  return next;
 }
+
+/** `svn status` on a big working copy takes seconds and file changes arrive faster than that: never run two at once. */
+export function listVcs(mode: VcsMode, workDir: string, base: string | undefined, ignored: boolean): Promise<VcsList> {
+  return coalesce(`${recentKey(mode, workDir, base)}\0${ignored}`, async () => {
+    const list = mode === 'git' ? await gitList(workDir, base, ignored) : await svnList(workDir, base, ignored);
+    const changes = list.files.filter((f) => !f.section || f.section === 'missing');
+    const extra = list.files.filter((f) => f.section === 'unversioned' || f.section === 'ignored');
+    const files = [...changes, ...extra.slice(0, MAX_EXTRA_FILES)].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    const result = { ...list, files, truncated: extra.length > MAX_EXTRA_FILES };
+    recent.set(recentKey(mode, workDir, base), result);
+    return result;
+  });
+}
+
+const isBinary = (b: Buffer | null) => !!b && b.subarray(0, 8000).includes(0);
 
 /** Both sides of one file the list reports; null when it reports no such file (or an ignored one). */
 export async function vcsFileContents(mode: VcsMode, workDir: string, base: string | undefined, rel: string, maxFileBytes: number): Promise<FileContents | null> {
@@ -79,10 +106,13 @@ export async function vcsFileContents(mode: VcsMode, workDir: string, base: stri
   if (!list?.files.some((x) => x.path === rel)) list = await listVcs(mode, workDir, base, false);
   const f = list.files.find((x) => x.path === rel);
   if (!f || f.section === 'ignored') return null;
-  const oldBuf = f.status === 'A' ? null : mode === 'git' ? await gitOld(workDir, list.resolved, rel) : await svnOld(workDir, list.resolved, f);
+  const isLarge = (b: Buffer | null) => !!b && b.length > maxFileBytes;
   const newBuf = f.status === 'D' ? null : await fsp.readFile(path.join(workDir, rel)).catch(() => null);
-  const binary = [oldBuf, newBuf].some((b) => !!b && b.subarray(0, 8000).includes(0));
-  const tooLarge = [oldBuf, newBuf].some((b) => !!b && b.length > maxFileBytes);
+  // A binary or oversized file on disk already decides the view: skip the old side (svn cat of a big asset takes seconds).
+  const skipOld = f.status === 'A' || isBinary(newBuf) || isLarge(newBuf);
+  const oldBuf = skipOld ? null : mode === 'git' ? await gitOld(workDir, list.resolved, rel) : await svnOld(workDir, list.resolved, f);
+  const binary = isBinary(oldBuf) || isBinary(newBuf);
+  const tooLarge = isLarge(oldBuf) || isLarge(newBuf);
   const text = (b: Buffer | null) => (binary || tooLarge ? '' : (b?.toString('utf8') ?? ''));
   return { path: rel, status: f.status, binary, tooLarge, oldText: text(oldBuf), newText: text(newBuf) };
 }
