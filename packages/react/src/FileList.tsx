@@ -1,4 +1,4 @@
-import { Fragment, useState, type MouseEvent, type ReactNode } from 'react';
+import { Fragment, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import type { ChangedFile } from '@snapdiff/core';
 import { defaultLabels, type Labels } from './labels.js';
 
@@ -101,14 +101,16 @@ export function FileList({ files, selected, onSelect, tree = false, onContextMen
   const byPath = new Map(files.map((f) => [f.path, f]));
   const marks = marked.filter((p) => byPath.has(p)); // a refresh may have dropped some
   const isSelected = (p: string) => (marks.length ? marks.includes(p) : p === selected);
-  const visible: string[] = []; // file rows in display order, filled while rendering below (Shift ranges)
+  const visible: string[] = []; // file rows in display order, filled while rendering below (Shift ranges, arrow keys)
 
-  const click = (e: MouseEvent, p: string) => {
-    if (e.shiftKey) {
-      const from = visible.indexOf(anchor ?? selected ?? p);
+  const pick = (p: string, how: 'one' | 'range' | 'toggle') => {
+    if (how === 'range') {
+      let from = visible.indexOf(anchor ?? selected ?? p);
+      if (from < 0) from = visible.indexOf(p); // the anchor is hidden in a collapsed folder
       const to = visible.indexOf(p);
-      setMarked(from < 0 ? [p] : visible.slice(Math.min(from, to), Math.max(from, to) + 1));
-    } else if (e.ctrlKey || e.metaKey) {
+      setAnchor(visible[from]); // later ranges start from the same row
+      setMarked(visible.slice(Math.min(from, to), Math.max(from, to) + 1));
+    } else if (how === 'toggle') {
       const next = marks.length ? [...marks] : selected ? [selected] : [];
       const at = next.indexOf(p);
       setAnchor(p);
@@ -119,6 +121,17 @@ export function FileList({ files, selected, onSelect, tree = false, onContextMen
       setAnchor(p);
     }
     onSelect(p);
+  };
+  const click = (e: MouseEvent, p: string) => pick(p, e.shiftKey ? 'range' : e.ctrlKey || e.metaKey ? 'toggle' : 'one');
+  // ↑ / ↓ move to the next file row, Shift+↑ / ↓ extend the selection; focus follows (and scrolls it into view).
+  const keyDown = (e: KeyboardEvent<HTMLUListElement>) => {
+    const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+    if (!step || !visible.length) return;
+    e.preventDefault();
+    const at = selected ? visible.indexOf(selected) : -1;
+    const to = at < 0 ? 0 : Math.min(visible.length - 1, Math.max(0, at + step));
+    pick(visible[to], e.shiftKey ? 'range' : 'one');
+    e.currentTarget.querySelectorAll<HTMLElement>('.sd-file')[to]?.focus();
   };
   const fileMenu = (f: FileListItem) => onContextMenu && ((e: MouseEvent) => {
     e.preventDefault();
@@ -183,7 +196,7 @@ export function FileList({ files, selected, onSelect, tree = false, onContextMen
   const order = ['changes', ...changelists, 'unversioned', 'missing', 'ignored'];
   const title = (g: string) => (g.startsWith(CHANGELIST) ? g.slice(CHANGELIST.length) : L.sections[g as keyof Labels['sections']]);
   return (
-    <ul className="sd-files" role="listbox" aria-label="Changed files" aria-multiselectable="true">
+    <ul className="sd-files" role="listbox" aria-label="Changed files" aria-multiselectable="true" onKeyDown={keyDown}>
       {!grouped ? group(files, 0, 'changes') : order.map((g) => {
         const items = files.filter((f) => groupOf(f) === g);
         if (!items.length) return null;

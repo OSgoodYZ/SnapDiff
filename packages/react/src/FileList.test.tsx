@@ -99,4 +99,25 @@ describe('FileList', () => {
     expect(targets.at(-1)).toEqual(['d.ts']);
     expect(marked()).toEqual(['d.ts']);
   });
+
+  test('↑/↓ move the selection and focus, Shift+↑/↓ extend it from the same anchor', () => {
+    const files = ['a.ts', 'b.ts', 'c.ts', 'd.ts'].map((p) => item(p));
+    let selected: string | null = 'a.ts';
+    const ui = () => <FileList files={files} selected={selected} onSelect={(p) => { selected = p; }} />;
+    const { getByText, rerender, container } = render(ui());
+    const marked = () => [...container.querySelectorAll('.sd-file[data-selected="true"]')].map((b) => (b as HTMLElement).title);
+    const key = (k: string, shiftKey = false) => { fireEvent.keyDown(document.activeElement!, { key: k, shiftKey }); rerender(ui()); };
+
+    getByText('a.ts').closest('button')!.focus();
+    key('ArrowDown', true);
+    key('ArrowDown', true);
+    expect(marked()).toEqual(['a.ts', 'b.ts', 'c.ts']);
+    key('ArrowUp', true);
+    expect(marked()).toEqual(['a.ts', 'b.ts']);
+    key('ArrowDown');
+    key('ArrowDown');
+    key('ArrowDown'); // stops at the last row
+    expect(marked()).toEqual(['d.ts']);
+    expect((document.activeElement as HTMLElement).title).toBe('d.ts');
+  });
 });
