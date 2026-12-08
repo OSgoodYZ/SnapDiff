@@ -9,6 +9,8 @@ export interface FileListItem extends ChangedFile {
   additions?: number;
   deletions?: number;
   section?: FileSection;
+  /** Named change group (svn changelist); shown as its own group after the plain changes. */
+  changelist?: string;
 }
 
 export interface FileListProps {
@@ -60,7 +62,9 @@ export function buildTree(files: FileListItem[]): TreeNode[] {
   return [...top.filter((k) => k.kind === 'dir'), ...top.filter((k) => k.kind === 'file')];
 }
 
-const SECTIONS: Array<FileSection | 'changes'> = ['changes', 'unversioned', 'missing', 'ignored'];
+const CHANGELIST = 'changelist:';
+/** Group of a file: a section, a changelist (sections win: a locally deleted file stays under "missing"), or plain changes. */
+const groupOf = (f: FileListItem) => f.section ?? (f.changelist ? `${CHANGELIST}${f.changelist}` : 'changes');
 const SECTION_LETTER: Record<FileSection, string> = { unversioned: '?', missing: '!', ignored: 'I' };
 const INDENT_PX = 14;
 
@@ -127,24 +131,27 @@ export function FileList({ files, selected, onSelect, tree = false, labels }: Fi
   const group = (items: FileListItem[], depth: number, scope: string) =>
     tree ? nodes(buildTree(items), depth, scope) : items.map((f) => fileRow(f, depth));
 
-  // Section headers only once something is outside the plain "changes" group.
-  const sectioned = files.some((f) => f.section);
+  // Group headers only once something is outside the plain "changes" group.
+  const grouped = files.some((f) => f.section || f.changelist);
+  const changelists = [...new Set(files.map(groupOf).filter((g) => g.startsWith(CHANGELIST)))].sort((a, b) => a.localeCompare(b));
+  const order = ['changes', ...changelists, 'unversioned', 'missing', 'ignored'];
+  const title = (g: string) => (g.startsWith(CHANGELIST) ? g.slice(CHANGELIST.length) : L.sections[g as keyof Labels['sections']]);
   return (
     <ul className="sd-files" role="listbox" aria-label="Changed files">
-      {!sectioned ? group(files, 0, 'changes') : SECTIONS.map((s) => {
-        const items = files.filter((f) => (f.section ?? 'changes') === s);
+      {!grouped ? group(files, 0, 'changes') : order.map((g) => {
+        const items = files.filter((f) => groupOf(f) === g);
         if (!items.length) return null;
-        const open = !collapsed.has(s);
+        const open = !collapsed.has(g);
         return (
-          <Fragment key={s}>
+          <Fragment key={g}>
             <li>
-              <button type="button" className="sd-dir sd-section" aria-expanded={open} onClick={() => toggle(s)}>
+              <button type="button" className="sd-dir sd-section" aria-expanded={open} onClick={() => toggle(g)}>
                 <Chevron open={open} />
-                <span className="sd-dir-name">{L.sections[s]}</span>
+                <span className="sd-dir-name">{title(g)}</span>
                 <span className="sd-dir-count">{L.fileCount(items.length)}</span>
               </button>
             </li>
-            {open && group(items, 1, s)}
+            {open && group(items, 1, g)}
           </Fragment>
         );
       })}

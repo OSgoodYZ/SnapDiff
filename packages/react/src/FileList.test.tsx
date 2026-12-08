@@ -52,4 +52,15 @@ describe('FileList', () => {
     const plain = render(<FileList files={[item('src/a.ts')]} selected={null} onSelect={() => {}} />);
     expect(plain.container.querySelectorAll('.sd-section')).toHaveLength(0);
   });
+
+  test('changelists are groups between plain changes and the sections, sorted by name', () => {
+    const files = [
+      item('a.ts'), item('b.ts', { changelist: 'zeta' }), item('c.ts', { changelist: 'alpha' }),
+      item('d.ts', { status: 'A', section: 'unversioned' }), item('e.ts', { status: 'D', section: 'missing', changelist: 'alpha' }),
+    ];
+    const { container } = render(<FileList files={files} selected={null} onSelect={() => {}} />);
+    const headers = [...container.querySelectorAll('.sd-section .sd-dir-name')].map((h) => h.textContent);
+    expect(headers).toEqual(['Changes', 'alpha', 'zeta', 'Unversioned files', 'Locally deleted files']);
+    expect([...container.querySelectorAll('.sd-section .sd-dir-count')].map((h) => h.textContent)).toEqual(['1 file', '1 file', '1 file', '1 file', '1 file']);
+  });
 });

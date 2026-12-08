@@ -100,6 +100,10 @@ describe.skipIf(!hasSvn)('svn mode', () => {
       'M a.txt', 'M icon@2x.txt', 'A ign.log (ignored)', 'A newdir/x/n.txt (unversioned)', 'D sub/b.txt (missing)', 'M 한글.txt',
     ]);
 
+    svn('changelist', '-q', 'mylist', 'a.txt');
+    const grouped = await listVcs('svn', wc, undefined, false);
+    expect(grouped.files.filter((f) => f.changelist).map((f) => `${f.path} [${f.changelist}]`)).toEqual(['a.txt [mylist]']);
+
     expect(await vcsFileContents('svn', wc, undefined, 'a.txt', MAX)).toMatchObject({ oldText: 'a1\n', newText: 'a2\n' });
     expect(await vcsFileContents('svn', wc, undefined, 'icon@2x.txt', MAX)).toMatchObject({ oldText: 'i1\n', newText: 'i2\n' });
     expect(await vcsFileContents('svn', wc, undefined, '한글.txt', MAX)).toMatchObject({ oldText: 'k1\n', newText: 'k2\n' });

@@ -15,6 +15,8 @@ export type Section = 'unversioned' | 'missing' | 'ignored';
 
 export interface VcsFile extends FileChange {
   section?: Section;
+  /** svn changelist the file belongs to (`svn changelist NAME FILE`). */
+  changelist?: string;
   /** svn: the item's BASE revision (needed to read a non-ASCII path through its URL). */
   rev?: string;
 }
@@ -167,6 +169,13 @@ async function svnList(workDir: string, base: string | undefined, ignored: boole
     } else if (s.item === 'ignored') {
       const p = (await isDir(s.path)) ? `${s.path}/` : s.path;
       files.set(p, entry(p, 'A', 'ignored'));
+    }
+  }
+  // Changelist members are listed inside <changelist name="..."> blocks after the main target.
+  for (const block of statusXml.matchAll(/<changelist\s+name="([^"]*)"\s*>([\s\S]*?)<\/changelist>/g)) {
+    for (const e of block[2].matchAll(/<entry\s+path="([^"]*)"/g)) {
+      const f = files.get(svnPath(e[1]));
+      if (f) f.changelist = xmlText(block[1]);
     }
   }
   return { files: [...files.values()], truncated: false, base: /^\d+$/.test(rev) ? `r${rev}` : rev, resolved: rev };
