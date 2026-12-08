@@ -187,6 +187,25 @@
 .sd-stat { font-family: var(--sd-font); font-size: 11px; display: flex; gap: 4px; flex-shrink: 0; }
 .sd-stat-add { color: var(--sd-add-text); }
 .sd-stat-del { color: var(--sd-del-text); }
+.sd-status-I { color: var(--sd-muted); }
+.sd-dir {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 4px 10px 4px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--sd-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sd-dir:hover { background: var(--sd-button-hover); }
+.sd-chevron { flex-shrink: 0; color: var(--sd-muted); transition: transform 0.1s; }
+.sd-dir-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-section .sd-dir-name { font-weight: 600; }
+.sd-dir-count { color: var(--sd-muted); font-size: 11px; white-space: nowrap; flex-shrink: 0; }
 
 /* Diff table */
 .sd-table {

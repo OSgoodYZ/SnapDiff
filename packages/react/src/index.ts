@@ -1,7 +1,7 @@
 export { DiffView } from './DiffView.js';
 export type { DiffViewProps } from './DiffView.js';
 export { FileList } from './FileList.js';
-export type { FileListProps, FileListItem } from './FileList.js';
+export type { FileListProps, FileListItem, FileSection } from './FileList.js';
 export { DiffWorkspace } from './DiffWorkspace.js';
 export type { DiffWorkspaceProps } from './DiffWorkspace.js';
 export { buildRows, pairSplit } from './rows.js';

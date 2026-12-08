@@ -1,41 +1,151 @@
+import { Fragment, useState, type ReactNode } from 'react';
 import type { ChangedFile } from '@snapdiff/core';
 import { defaultLabels, type Labels } from './labels.js';
+
+/** Where a file sits in a version-controlled folder; none = an ordinary change. */
+export type FileSection = 'unversioned' | 'missing' | 'ignored';
 
 export interface FileListItem extends ChangedFile {
   additions?: number;
   deletions?: number;
+  section?: FileSection;
 }
 
 export interface FileListProps {
   files: FileListItem[];
   selected: string | null;
   onSelect: (path: string) => void;
+  /** Group by directory (single-child folders merged into one row). Default false: one row per file. */
+  tree?: boolean;
   labels?: Partial<Labels>;
 }
 
-export function FileList({ files, selected, onSelect, labels }: FileListProps) {
+export interface TreeDir { kind: 'dir'; name: string; path: string; count: number; children: TreeNode[] }
+export interface TreeFile { kind: 'file'; name: string; item: FileListItem }
+export type TreeNode = TreeDir | TreeFile;
+
+/**
+ * Folder tree of `files` (paths with '/'; a trailing '/' marks a folder entry).
+ * Folders come before files, and a folder whose only child is a folder is merged
+ * into one node ("a/b/c").
+ */
+export function buildTree(files: FileListItem[]): TreeNode[] {
+  const root: TreeDir = { kind: 'dir', name: '', path: '', count: 0, children: [] };
+  for (const item of files) {
+    const parts = item.path.replace(/\/$/, '').split('/');
+    let dir = root;
+    for (const part of parts.slice(0, -1)) {
+      const path = dir.path ? `${dir.path}/${part}` : part;
+      let next = dir.children.find((c): c is TreeDir => c.kind === 'dir' && c.path === path);
+      if (!next) {
+        next = { kind: 'dir', name: part, path, count: 0, children: [] };
+        dir.children.push(next);
+      }
+      next.count++;
+      dir = next;
+    }
+    dir.children.push({ kind: 'file', name: parts[parts.length - 1] + (item.path.endsWith('/') ? '/' : ''), item });
+  }
+  const finish = (node: TreeNode): TreeNode => {
+    if (node.kind === 'file') return node;
+    let dir: TreeDir = node;
+    while (dir.children.length === 1 && dir.children[0].kind === 'dir') {
+      const only = dir.children[0] as TreeDir;
+      dir = { ...only, name: `${dir.name}/${only.name}` };
+    }
+    const kids = dir.children.map(finish);
+    return { ...dir, children: [...kids.filter((k) => k.kind === 'dir'), ...kids.filter((k) => k.kind === 'file')] };
+  };
+  const top = root.children.map(finish);
+  return [...top.filter((k) => k.kind === 'dir'), ...top.filter((k) => k.kind === 'file')];
+}
+
+const SECTIONS: Array<FileSection | 'changes'> = ['changes', 'unversioned', 'missing', 'ignored'];
+const SECTION_LETTER: Record<FileSection, string> = { unversioned: '?', missing: '!', ignored: 'I' };
+const INDENT_PX = 14;
+
+function Chevron({ open }: { open: boolean }) {
+  return (
+    <svg className="sd-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"
+      style={{ transform: open ? 'rotate(90deg)' : undefined }} aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+  );
+}
+
+export function FileList({ files, selected, onSelect, tree = false, labels }: FileListProps) {
   const L = { ...defaultLabels, ...labels };
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   if (files.length === 0) return <div className="sd-message">{L.noFiles}</div>;
+
+  const toggle = (key: string) => setCollapsed((prev) => {
+    const next = new Set(prev);
+    if (!next.delete(key)) next.add(key);
+    return next;
+  });
+
+  const fileRow = (f: FileListItem, depth: number, name?: string) => {
+    const slash = f.path.replace(/\/$/, '').lastIndexOf('/');
+    const letter = f.section ? SECTION_LETTER[f.section] : f.status;
+    return (
+      <li key={f.path} role="option" aria-selected={f.path === selected}>
+        <button type="button" className="sd-file" data-selected={f.path === selected} onClick={() => onSelect(f.path)} title={f.path}
+          style={depth ? { paddingLeft: depth * INDENT_PX + 10 } : undefined}>
+          <span className={`sd-status sd-status-${f.section === 'ignored' ? 'I' : f.status}`}>{letter}</span>
+          <span className="sd-file-name">
+            {name ?? f.path.slice(slash + 1)}
+            {name === undefined && slash > 0 && <span className="sd-file-dir">{f.path.slice(0, slash)}</span>}
+          </span>
+          {(f.additions !== undefined || f.deletions !== undefined) && (
+            <span className="sd-stat">
+              {!!f.additions && <span className="sd-stat-add">+{f.additions}</span>}
+              {!!f.deletions && <span className="sd-stat-del">−{f.deletions}</span>}
+            </span>
+          )}
+        </button>
+      </li>
+    );
+  };
+
+  const nodes = (list: TreeNode[], depth: number, scope: string): ReactNode => list.map((n) => {
+    if (n.kind === 'file') return fileRow(n.item, depth, n.name);
+    const key = `${scope}/${n.path}`;
+    const open = !collapsed.has(key);
+    return (
+      <Fragment key={key}>
+        <li>
+          <button type="button" className="sd-dir" aria-expanded={open} onClick={() => toggle(key)} title={n.path}
+            style={{ paddingLeft: depth * INDENT_PX + 6 }}>
+            <Chevron open={open} />
+            <span className="sd-dir-name">{n.name}</span>
+            <span className="sd-dir-count">{L.fileCount(n.count)}</span>
+          </button>
+        </li>
+        {open && nodes(n.children, depth + 1, scope)}
+      </Fragment>
+    );
+  });
+
+  const group = (items: FileListItem[], depth: number, scope: string) =>
+    tree ? nodes(buildTree(items), depth, scope) : items.map((f) => fileRow(f, depth));
+
+  // Section headers only once something is outside the plain "changes" group.
+  const sectioned = files.some((f) => f.section);
   return (
     <ul className="sd-files" role="listbox" aria-label="Changed files">
-      {files.map((f) => {
-        const slash = f.path.lastIndexOf('/');
+      {!sectioned ? group(files, 0, 'changes') : SECTIONS.map((s) => {
+        const items = files.filter((f) => (f.section ?? 'changes') === s);
+        if (!items.length) return null;
+        const open = !collapsed.has(s);
         return (
-          <li key={f.path} role="option" aria-selected={f.path === selected}>
-            <button type="button" className="sd-file" data-selected={f.path === selected} onClick={() => onSelect(f.path)} title={f.path}>
-              <span className={`sd-status sd-status-${f.status}`}>{f.status}</span>
-              <span className="sd-file-name">
-                {f.path.slice(slash + 1)}
-                {slash > 0 && <span className="sd-file-dir">{f.path.slice(0, slash)}</span>}
-              </span>
-              {(f.additions !== undefined || f.deletions !== undefined) && (
-                <span className="sd-stat">
-                  {!!f.additions && <span className="sd-stat-add">+{f.additions}</span>}
-                  {!!f.deletions && <span className="sd-stat-del">−{f.deletions}</span>}
-                </span>
-              )}
-            </button>
-          </li>
+          <Fragment key={s}>
+            <li>
+              <button type="button" className="sd-dir sd-section" aria-expanded={open} onClick={() => toggle(s)}>
+                <Chevron open={open} />
+                <span className="sd-dir-name">{L.sections[s]}</span>
+                <span className="sd-dir-count">{L.fileCount(items.length)}</span>
+              </button>
+            </li>
+            {open && group(items, 1, s)}
+          </Fragment>
         );
       })}
     </ul>

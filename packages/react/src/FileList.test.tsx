@@ -1,0 +1,55 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, test } from 'vitest';
+import { cleanup, fireEvent, render } from '@testing-library/react';
+import { buildTree, FileList, type FileListItem, type TreeNode } from './FileList.js';
+
+afterEach(cleanup);
+
+const item = (path: string, extra: Partial<FileListItem> = {}): FileListItem =>
+  ({ path, status: 'M', binary: false, tooLarge: false, ...extra });
+
+/** Tree as indented lines: "dir (count)" / "file". */
+const outline = (nodes: TreeNode[], depth = 0): string[] => nodes.flatMap((n) =>
+  n.kind === 'dir' ? [`${'  '.repeat(depth)}${n.name} (${n.count})`, ...outline(n.children, depth + 1)] : [`${'  '.repeat(depth)}${n.name}`]);
+
+describe('buildTree', () => {
+  test('merges single-child folder chains, counts files, lists folders before files', () => {
+    const files = ['Assets/a.cs', 'Assets/b.cs', 'Packages/UIEffect/Presets/Textures/glitch.png.meta', 'readme.md', 'Assets/Sub/c.cs'].sort().map((p) => item(p));
+    expect(outline(buildTree(files))).toEqual([
+      'Assets (3)',
+      '  Sub (1)',
+      '    c.cs',
+      '  a.cs',
+      '  b.cs',
+      'Packages/UIEffect/Presets/Textures (1)',
+      '  glitch.png.meta',
+      'readme.md',
+    ]);
+  });
+
+  test('a trailing slash is a folder entry, not a folder level', () => {
+    expect(outline(buildTree([item('lib/node_modules/', { section: 'ignored' }), item('lib/x.js')]))).toEqual([
+      'lib (2)',
+      '  node_modules/',
+      '  x.js',
+    ]);
+  });
+});
+
+describe('FileList', () => {
+  test('sections appear only when some file has one, and folders collapse', () => {
+    const files = [item('src/a.ts'), item('src/b.ts', { status: 'A', section: 'unversioned' }), item('gone.txt', { status: 'D', section: 'missing' })];
+    const { getByText, queryByText, container } = render(
+      <FileList files={files} selected={null} onSelect={() => {}} tree labels={{ fileCount: (n) => `${n}f` }} />);
+    expect(container.querySelectorAll('.sd-section')).toHaveLength(3);
+    expect(container.textContent).toContain('?b.ts');
+    expect(container.textContent).toContain('!gone.txt');
+    fireEvent.click(getByText('Unversioned files'));
+    expect(queryByText('b.ts')).toBeNull();
+    expect(getByText('a.ts')).toBeTruthy();
+
+    cleanup();
+    const plain = render(<FileList files={[item('src/a.ts')]} selected={null} onSelect={() => {}} />);
+    expect(plain.container.querySelectorAll('.sd-section')).toHaveLength(0);
+  });
+});

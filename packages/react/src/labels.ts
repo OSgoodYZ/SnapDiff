@@ -14,6 +14,8 @@ export interface Labels {
   expandDown: string;
   expandUp: string;
   expandAll: (hidden: number) => string;
+  fileCount: (n: number) => string;
+  sections: { changes: string; unversioned: string; missing: string; ignored: string };
 }
 
 export const defaultLabels: Labels = {
@@ -32,4 +34,6 @@ export const defaultLabels: Labels = {
   expandDown: 'Expand down',
   expandUp: 'Expand up',
   expandAll: (n) => `Expand all ${n} lines`,
+  fileCount: (n) => `${n} ${n === 1 ? 'file' : 'files'}`,
+  sections: { changes: 'Changes', unversioned: 'Unversioned files', missing: 'Locally deleted files', ignored: 'Ignored files' },
 };
