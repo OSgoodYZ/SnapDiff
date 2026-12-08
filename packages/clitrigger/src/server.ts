@@ -48,7 +48,8 @@ export function activate(ctx: ExtensionContext): void {
   ctx.router.get('/sessions/:id/changes', handle(async (req, res) => {
     const vcs = vcsParams(req);
     if (vcs.mode) {
-      const { files, truncated, base } = await listVcs(vcs.mode, sessionOf(req.params.id).workDir, vcs.base, vcs.ignored);
+      const session = sessionOf(req.params.id);
+      const { files, truncated, base } = await listVcs(vcs.mode, session.workDir, vcs.base, vcs.ignored, scanOptions(session.projectId).ignore);
       res.json({ files, truncated, base });
       return;
     }
@@ -64,7 +65,7 @@ export function activate(ctx: ExtensionContext): void {
     if (vcs.mode) {
       const session = sessionOf(req.params.id);
       const maxFileBytes = ctx.settings.get<number>('maxFileBytes', session.projectId) ?? 2 * 1024 * 1024;
-      contents = rel ? await vcsFileContents(vcs.mode, session.workDir, vcs.base, rel, maxFileBytes) : null;
+      contents = rel ? await vcsFileContents(vcs.mode, session.workDir, vcs.base, rel, maxFileBytes, scanOptions(session.projectId).ignore) : null;
     } else {
       const { projectId, state } = await resolve(req.params.id);
       contents = rel ? await diffs.fileContents(state, projectId, rel, fromParam(req)) : null;

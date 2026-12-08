@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import ignore from 'ignore';
 import { compareManifests, diffText, toUnifiedPatch, type ChangedFile, type SnapshotManifest } from '@snapdiff/core';
 import { openStore, type ScanOptions, type Store } from '@snapdiff/core/node';
 
@@ -106,6 +107,12 @@ export class SessionDiffs {
     return m;
   }
 
+  /** Changes between two scans, minus paths the current ignore setting hides (the base may predate a pattern). */
+  private changed(fromM: SnapshotManifest, now: { files: SnapshotManifest['files'] }, projectId: string): ChangedFile[] {
+    const hide = ignore().add(this.scanOptions(projectId).ignore ?? []);
+    return compareManifests(fromM, now).filter((f) => !hide.ignores(f.path));
+  }
+
   private async readNow(state: SessionState, rel: string): Promise<Buffer | null> {
     try { return await fsp.readFile(path.join(state.workDir, rel)); } catch { return null; }
   }
@@ -113,7 +120,7 @@ export class SessionDiffs {
   async listChanges(state: SessionState, projectId: string, from?: string): Promise<{ files: FileChange[]; truncated: boolean }> {
     const fromM = await this.fromManifest(state, from);
     const now = await this.getStore().scan(state.workDir, this.scanOptions(projectId));
-    const files: FileChange[] = compareManifests(fromM, now);
+    const files: FileChange[] = this.changed(fromM, now, projectId);
     if (files.length <= MAX_COUNTED_FILES) {
       await Promise.all(files.map(async (f) => {
         if (f.binary || f.tooLarge) return;
@@ -144,7 +151,7 @@ export class SessionDiffs {
   async fileContents(state: SessionState, projectId: string, rel: string, from?: string): Promise<FileContents | null> {
     const fromM = await this.fromManifest(state, from);
     const now = await this.getStore().scan(state.workDir, this.scanOptions(projectId));
-    const f = compareManifests(fromM, now).find((c) => c.path === rel);
+    const f = this.changed(fromM, now, projectId).find((c) => c.path === rel);
     return f ? this.contents(state, f, fromM) : null;
   }
 
@@ -153,7 +160,7 @@ export class SessionDiffs {
     const fromM = await this.fromManifest(state, from);
     const now = await this.getStore().scan(state.workDir, this.scanOptions(projectId));
     const parts: string[] = [];
-    for (const f of compareManifests(fromM, now)) {
+    for (const f of this.changed(fromM, now, projectId)) {
       if (f.binary || f.tooLarge) continue;
       const c = await this.contents(state, f, fromM);
       parts.push(toUnifiedPatch(f.path, c.oldText, c.newText));

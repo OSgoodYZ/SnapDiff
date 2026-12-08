@@ -77,6 +77,19 @@ describe('git mode', () => {
     expect(await vcsFileContents('git', repo, undefined, 'sub/b.txt', MAX)).toBeNull();
   });
 
+  test('hide patterns move matching untracked files to ignored; tracked changes stay listed', async () => {
+    write(repo, 'a.txt', 'a2\n');
+    write(repo, 'Library/cache.bin', 'c\n');
+    write(repo, 'new.txt', 'n\n');
+    const hide = ['/Library/', '/a.txt'];
+
+    expect(summary((await listVcs('git', repo, undefined, true, hide)).files)).toEqual([
+      'A Library/cache.bin (ignored)', 'M a.txt', 'A new.txt (unversioned)',
+    ]);
+    expect(summary((await listVcs('git', repo, undefined, false, hide)).files)).toEqual(['M a.txt', 'A new.txt (unversioned)']);
+    expect(await vcsFileContents('git', repo, undefined, 'Library/cache.bin', MAX, hide)).toBeNull();
+  });
+
   test('a binary file on disk is reported as binary without text', async () => {
     write(repo, 'tex.bin', 'old\0bytes');
     git('add', 'tex.bin');
@@ -140,6 +153,17 @@ describe.skipIf(!hasSvn)('svn mode', () => {
     expect(await vcsFileContents('svn', wc, undefined, 'icon@2x.txt', MAX)).toMatchObject({ oldText: 'i1\n', newText: 'i2\n' });
     expect(await vcsFileContents('svn', wc, undefined, '한글.txt', MAX)).toMatchObject({ oldText: 'k1\n', newText: 'k2\n' });
     expect(await vcsFileContents('svn', wc, undefined, 'sub/b.txt', MAX)).toMatchObject({ status: 'D', oldText: 'b1\n' });
+  });
+
+  test('a hidden unversioned folder is one ignored entry, not listed file by file', async () => {
+    write(wc, 'Temp/a/1.txt', '1\n');
+    write(wc, 'Temp/2.txt', '2\n');
+    write(wc, 'new.txt', 'n\n');
+    write(wc, 'a.txt', 'a2\n');
+    const hide = ['/Temp/', 'a.txt'];
+
+    expect(summary((await listVcs('svn', wc, undefined, true, hide)).files)).toEqual(['A Temp/ (ignored)', 'M a.txt', 'A new.txt (unversioned)']);
+    expect(summary((await listVcs('svn', wc, undefined, false, hide)).files)).toEqual(['M a.txt', 'A new.txt (unversioned)']);
   });
 
   test('a revision number compares with that revision, including committed changes', async () => {

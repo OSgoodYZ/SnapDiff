@@ -56,6 +56,21 @@ describe('SessionDiffs', () => {
     expect((await diffs.listChanges(state, 'p1')).files.map((f) => `${f.status} ${f.path}`)).toEqual(['M a.txt', 'A boot.txt']);
   });
 
+  test('a pattern added after the start hides its files (not shown as deleted) in list, contents and patch', async () => {
+    const ignore: string[] = [];
+    diffs = new SessionDiffs(path.join(tmp, 'data'), () => '', () => ({ ignore }));
+    write('build/out.txt', 'o1\n');
+    write('src.txt', 's1\n');
+    const state = await started();
+    write('build/out.txt', 'o2\n');
+    write('src.txt', 's2\n');
+    ignore.push('/build/');
+
+    expect((await diffs.listChanges(state, 'p1')).files.map((f) => `${f.status} ${f.path}`)).toEqual(['M src.txt']);
+    expect(await diffs.fileContents(state, 'p1', 'build/out.txt')).toBeNull();
+    expect(await diffs.patch(state, 'p1')).not.toContain('build/out.txt');
+  });
+
   test('a second start (restart/resume) keeps the original baseline', async () => {
     write('f.txt', 'v1\n');
     const first = await started();

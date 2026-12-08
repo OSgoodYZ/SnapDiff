@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, useState, type MouseEvent, type ReactNode } from 'react';
 import type { ChangedFile } from '@snapdiff/core';
 import { defaultLabels, type Labels } from './labels.js';
 
@@ -19,8 +19,13 @@ export interface FileListProps {
   onSelect: (path: string) => void;
   /** Group by directory (single-child folders merged into one row). Default false: one row per file. */
   tree?: boolean;
+  /** Right-click on a file row or a folder row (the browser menu is suppressed only when this is set). */
+  onContextMenu?: (event: MouseEvent, target: FileListTarget) => void;
   labels?: Partial<Labels>;
 }
+
+/** A right-clicked row. `group`: 'changes', 'changelist:<name>', or a section ('unversioned', 'missing', 'ignored'). */
+export interface FileListTarget { kind: 'file' | 'dir'; path: string; group: string; item?: FileListItem }
 
 export interface TreeDir { kind: 'dir'; name: string; path: string; count: number; children: TreeNode[] }
 export interface TreeFile { kind: 'file'; name: string; item: FileListItem }
@@ -75,7 +80,7 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
-export function FileList({ files, selected, onSelect, tree = false, labels }: FileListProps) {
+export function FileList({ files, selected, onSelect, tree = false, onContextMenu, labels }: FileListProps) {
   const L = { ...defaultLabels, ...labels };
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   if (files.length === 0) return <div className="sd-message">{L.noFiles}</div>;
@@ -85,6 +90,7 @@ export function FileList({ files, selected, onSelect, tree = false, labels }: Fi
     if (!next.delete(key)) next.add(key);
     return next;
   });
+  const menu = (target: FileListTarget) => onContextMenu && ((e: MouseEvent) => { e.preventDefault(); onContextMenu(e, target); });
 
   const fileRow = (f: FileListItem, depth: number, name?: string) => {
     const slash = f.path.replace(/\/$/, '').lastIndexOf('/');
@@ -92,6 +98,7 @@ export function FileList({ files, selected, onSelect, tree = false, labels }: Fi
     return (
       <li key={f.path} role="option" aria-selected={f.path === selected}>
         <button type="button" className="sd-file" data-selected={f.path === selected} onClick={() => onSelect(f.path)} title={f.path}
+          onContextMenu={menu({ kind: 'file', path: f.path, group: groupOf(f), item: f })}
           style={depth ? { paddingLeft: depth * INDENT_PX + 10 } : undefined}>
           <span className={`sd-status sd-status-${f.section === 'ignored' ? 'I' : f.status}`}>{letter}</span>
           <span className="sd-file-name">
@@ -117,6 +124,7 @@ export function FileList({ files, selected, onSelect, tree = false, labels }: Fi
       <Fragment key={key}>
         <li>
           <button type="button" className="sd-dir" aria-expanded={open} onClick={() => toggle(key)} title={n.path}
+            onContextMenu={menu({ kind: 'dir', path: n.path, group: scope })}
             style={{ paddingLeft: depth * INDENT_PX + 6 }}>
             <Chevron open={open} />
             <span className="sd-dir-name">{n.name}</span>

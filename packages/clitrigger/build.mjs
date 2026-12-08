@@ -48,6 +48,7 @@ await build({
     alias: [
       { find: /^react$/, replacement: path.join(here, 'src/shims/react.ts') },
       { find: /^react\/jsx-runtime$/, replacement: path.join(here, 'src/shims/jsx-runtime.ts') },
+      { find: /^react-dom$/, replacement: path.join(here, 'src/shims/react-dom.ts') },
       ...sourceAliases,
     ],
   },
@@ -73,8 +74,8 @@ const manifest = {
     mcpTools: true,
     settings: [
       { key: 'ignore', type: 'string[]', default: [], title: 'Ignore patterns', titleKo: '제외 패턴',
-        description: 'gitignore syntax, one per line. Added to .gitignore and the built-in excludes (node_modules, .git, .svn, dist, …).',
-        descriptionKo: 'gitignore 문법, 한 줄에 하나. .gitignore와 기본 제외(node_modules, .git, .svn, dist 등)에 더해집니다.' },
+        description: 'gitignore syntax, one per line. Added to .gitignore and the built-in excludes (node_modules, .git, .svn, dist, …). In Git/SVN mode only unversioned files are hidden. Right-click a file in the Diff list to add one.',
+        descriptionKo: 'gitignore 문법, 한 줄에 하나. .gitignore와 기본 제외(node_modules, .git, .svn, dist 등)에 더해집니다. Git/SVN 모드에서는 버전 관리되지 않는 파일만 숨깁니다. Diff 목록에서 우클릭해 추가할 수 있습니다.' },
       { key: 'maxFileBytes', type: 'number', default: 2097152, min: 1024, title: 'Max file size to diff (bytes)', titleKo: '비교할 최대 파일 크기 (바이트)',
         description: 'Larger files are only reported as changed.', descriptionKo: '더 큰 파일은 바뀌었다는 것만 표시합니다.' },
       { key: 'defaultMode', type: 'enum', enum: ['auto', 'split', 'unified'], default: 'auto', title: 'Default view', titleKo: '기본 보기',

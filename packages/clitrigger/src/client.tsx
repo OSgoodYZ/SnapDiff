@@ -1,8 +1,9 @@
 // SnapDiff's session panel inside CLITrigger (bundled to client.js).
 // `react` resolves to the host's React through src/shims (see vite.client.config.ts).
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { diffText } from '@snapdiff/core';
-import { DiffView, FileList, type FileListItem, type Labels, type ViewMode } from '@snapdiff/react';
+import { DiffView, FileList, type FileListItem, type FileListTarget, type Labels, type ViewMode } from '@snapdiff/react';
 import baseCss from '@snapdiff/react/styles.css?inline';
 import type { SessionPanelProps } from './host-types.js';
 
@@ -35,6 +36,8 @@ const TEXT = {
     binary: 'Binary file — not shown', tooLarge: 'File too large to diff',
     source: { snapshot: 'Snapshot', git: 'Git', svn: 'SVN' }, notWorkingCopy: 'This folder is not a working copy of this kind',
     base: 'Base', tree: 'Group by folder', showIgnored: 'Show ignored files', ignoredFile: 'Ignored — not compared',
+    excludeFile: 'Exclude this file', excludeFolder: (d: string) => `Exclude folder ${d}/`, excludeExt: (e: string) => `Exclude *.${e}`,
+    versionedNote: 'Versioned changes are always shown', excluded: (p: string) => `Excluded ${p} (undo: Settings → Extensions)`,
   },
   ko: {
     title: 'Diff', files: (n: number) => `${n}개 파일`, fromStart: '시작부터', capture: '지금 상태 캡처', copyPatch: '패치 복사',
@@ -43,6 +46,8 @@ const TEXT = {
     binary: '바이너리 파일 — 표시하지 않음', tooLarge: '파일이 너무 커서 비교하지 않음',
     source: { snapshot: '스냅샷', git: 'Git', svn: 'SVN' }, notWorkingCopy: '이 폴더는 해당 작업 사본이 아닙니다',
     base: '기준', tree: '폴더별로 보기', showIgnored: '무시된 파일 표시', ignoredFile: '무시된 항목 — 비교하지 않음',
+    excludeFile: '이 파일 제외', excludeFolder: (d: string) => `폴더 제외: ${d}/`, excludeExt: (e: string) => `확장자 제외: *.${e}`,
+    versionedNote: '버전 관리되는 변경은 항상 표시됩니다', excluded: (p: string) => `${p} 제외함 (해제: 설정 → 확장)`,
   },
 };
 
@@ -101,6 +106,13 @@ const HOST_CSS = `
   background: var(--color-bg-card); border: 1px solid var(--color-border); border-radius: 5px; }
 .sdx-input:focus { outline: none; border-color: var(--color-accent); }
 .sdx-icon[aria-pressed="true"] { color: var(--color-accent); background: var(--color-bg-hover); }
+.sdx-menu { position: fixed; min-width: 180px; padding: 4px; border-radius: 8px; font-size: 12px; color: var(--color-text-primary);
+  background: var(--color-bg-card); border: 1px solid var(--color-border); box-shadow: 0 8px 24px rgba(0,0,0,.25); }
+.sdx-menu-item { display: block; width: 100%; padding: 5px 10px; border: 0; border-radius: 5px; background: transparent; color: inherit;
+  font: inherit; text-align: left; cursor: pointer; white-space: nowrap; }
+.sdx-menu-item:hover:not(:disabled) { background: var(--color-bg-hover); }
+.sdx-menu-item:disabled { color: var(--color-text-muted); cursor: default; }
+.sdx-menu-note { padding: 4px 10px 2px; font-size: 11px; color: var(--color-text-muted); }
 `;
 
 let cssInjected = false;
@@ -153,6 +165,74 @@ function BaseInput({ value, placeholder, label, onCommit }: { value: string; pla
   );
 }
 
+interface MenuItem { label: string; onSelect?: () => void } // no onSelect: shown disabled
+
+/**
+ * Right-click menu. Rendered into document.body (panel ancestors clip and transform), clamped to the
+ * viewport, closed by an outside click, Escape, scroll, resize or the window losing focus.
+ */
+function ContextMenu({ x, y, items, note, onClose }: { x: number; y: number; items: MenuItem[]; note?: string; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState({ left: x, top: y });
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const { width, height } = el.getBoundingClientRect();
+    const margin = 8;
+    setPos({
+      left: Math.max(margin, Math.min(x, window.innerWidth - width - margin)),
+      top: y + height + margin > window.innerHeight ? Math.max(margin, y - height) : y,
+    });
+  }, [x, y]);
+  useEffect(() => {
+    const outside = (e: Event) => { if (!(e.target instanceof Node && ref.current?.contains(e.target))) onClose(); };
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('mousedown', outside, true);
+    window.addEventListener('scroll', outside, true);
+    window.addEventListener('resize', onClose);
+    window.addEventListener('blur', onClose);
+    window.addEventListener('keydown', key);
+    return () => {
+      window.removeEventListener('mousedown', outside, true);
+      window.removeEventListener('scroll', outside, true);
+      window.removeEventListener('resize', onClose);
+      window.removeEventListener('blur', onClose);
+      window.removeEventListener('keydown', key);
+    };
+  }, [onClose]);
+  return createPortal(
+    <div ref={ref} className="sdx-menu z-tooltip" role="menu" style={{ left: pos.left, top: pos.top }} onContextMenu={(e) => e.preventDefault()}>
+      {items.map((it) => (
+        <button key={it.label} type="button" role="menuitem" className="sdx-menu-item" disabled={!it.onSelect}
+          onClick={() => { onClose(); it.onSelect?.(); }}>{it.label}</button>
+      ))}
+      {note && <div className="sdx-menu-note">{note}</div>}
+    </div>,
+    document.body,
+  );
+}
+
+/** A path as a literal gitignore pattern (glob characters escaped). */
+const literal = (p: string) => p.replace(/[*?[\]\\]/g, '\\$&');
+
+/**
+ * Appends a pattern to this project's `ignore` setting through the host's settings API (the one
+ * Settings → Extensions uses; not part of the extension contract). A project value replaces the
+ * app-wide one, so the new list starts from the effective value.
+ */
+async function addIgnorePattern(projectId: string, pattern: string): Promise<void> {
+  const url = `/api/extensions/snapdiff/settings?projectId=${encodeURIComponent(projectId)}`;
+  const got = await fetch(url, { credentials: 'include' });
+  if (!got.ok) throw new Error(`settings: HTTP ${got.status}`);
+  const current: string[] = (await got.json()).effective?.ignore ?? [];
+  if (current.includes(pattern)) return;
+  const put = await fetch(url, {
+    method: 'PUT', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ values: { ignore: [...current, pattern] } }),
+  });
+  if (!put.ok) throw new Error((await put.json().catch(() => null))?.error ?? `settings: HTTP ${put.status}`);
+}
+
 function SnapDiffPanel(props: SessionPanelProps) {
   const { sessionId, projectId, fetchJson, lang } = props;
   const T = TEXT[lang];
@@ -177,6 +257,9 @@ function SnapDiffPanel(props: SessionPanelProps) {
   const [prefs, setPrefs] = useState<Prefs>(() => loadPrefs(projectId));
   const [vcs, setVcs] = useState<Record<'git' | 'svn', boolean> | null>(null);
   const [baseLabel, setBaseLabel] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; target: FileListTarget } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
 
   const configured = props.settings.defaultMode;
   const mode: ViewMode = userMode ?? (configured === 'split' || configured === 'unified' ? configured : wide ? 'split' : 'unified');
@@ -294,6 +377,35 @@ function SnapDiffPanel(props: SessionPanelProps) {
     }
   };
 
+  const exclude = async (pattern: string) => {
+    try {
+      await addIgnorePattern(projectId, pattern);
+      setNotice(T.excluded(pattern));
+      refresh();
+    } catch (e) {
+      setNotice((e as Error).message);
+    }
+    setTimeout(() => setNotice(null), 4000);
+  };
+
+  // Snapshot mode hides any path; git / svn modes hide only unversioned files (versioned changes stay listed).
+  const menuOf = (t: FileListTarget): { items: MenuItem[]; note?: string } | null => {
+    if (t.group === 'ignored') return null;
+    const allowed = source === 'snapshot' || t.group === 'unversioned';
+    const on = (pattern: string) => (allowed ? () => void exclude(pattern) : undefined);
+    const path = t.path.replace(/\/$/, '');
+    const note = allowed ? undefined : T.versionedNote;
+    if (t.kind === 'dir' || t.path.endsWith('/')) return { items: [{ label: T.excludeFolder(path), onSelect: on(`/${literal(path)}/`) }], note };
+    const slash = path.lastIndexOf('/');
+    const name = path.slice(slash + 1);
+    const dot = name.lastIndexOf('.');
+    const items: MenuItem[] = [{ label: T.excludeFile, onSelect: on(`/${literal(path)}`) }];
+    if (slash > 0) items.push({ label: T.excludeFolder(path.slice(0, slash)), onSelect: on(`/${literal(path.slice(0, slash))}/`) });
+    if (dot > 0) items.push({ label: T.excludeExt(name.slice(dot + 1)), onSelect: on(`*.${literal(name.slice(dot + 1))}`) });
+    return { items, note };
+  };
+  const openMenu = menu && menuOf(menu.target);
+
   const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const note = (text: string) => <div className="sdx-note">{text}</div>;
 
@@ -318,6 +430,7 @@ function SnapDiffPanel(props: SessionPanelProps) {
             <span style={{ color: 'var(--sd-del-text)' }}>−{totals[1]}</span>
           </>}
           {copied && ` · ${T.copied}`}
+          {notice && ` · ${notice}`}
         </span>
         <span className="sdx-spacer" />
         {source === 'snapshot' && <>
@@ -361,9 +474,11 @@ function SnapDiffPanel(props: SessionPanelProps) {
       <div className="sdx-body" data-wide={wide ? 'true' : 'false'}>
         {files.length > 0 && (
           <div className="sdx-list">
-            <FileList files={files} selected={selected} onSelect={setSelected} tree={prefs.tree} labels={viewLabels[lang]} />
+            <FileList files={files} selected={selected} onSelect={setSelected} tree={prefs.tree} labels={viewLabels[lang]}
+              onContextMenu={(e, target) => setMenu({ x: e.clientX, y: e.clientY, target })} />
           </div>
         )}
+        {menu && openMenu && <ContextMenu x={menu.x} y={menu.y} items={openMenu.items} note={openMenu.note} onClose={closeMenu} />}
         <div className="sdx-main">
           {file && (
             <div className="sdx-bar">

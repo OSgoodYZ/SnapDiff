@@ -63,4 +63,17 @@ describe('FileList', () => {
     expect(headers).toEqual(['Changes', 'alpha', 'zeta', 'Unversioned files', 'Locally deleted files']);
     expect([...container.querySelectorAll('.sd-section .sd-dir-count')].map((h) => h.textContent)).toEqual(['1 file', '1 file', '1 file', '1 file', '1 file']);
   });
+
+  test('right-click reports the file or folder row and its group', () => {
+    const targets: unknown[] = [];
+    const files = [item('a.ts'), item('lib/x/b.ts', { status: 'A', section: 'unversioned' })];
+    const { getByText } = render(
+      <FileList files={files} selected={null} onSelect={() => {}} tree onContextMenu={(_, t) => targets.push({ ...t, item: t.item?.path })} />);
+    expect(fireEvent.contextMenu(getByText('b.ts'))).toBe(false); // browser menu suppressed
+    fireEvent.contextMenu(getByText('lib/x'));
+    expect(targets).toEqual([
+      { kind: 'file', path: 'lib/x/b.ts', group: 'unversioned', item: 'lib/x/b.ts' },
+      { kind: 'dir', path: 'lib/x', group: 'unversioned', item: undefined },
+    ]);
+  });
 });

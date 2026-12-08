@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import ignore, { type Ignore } from 'ignore';
 import type { ChangedFile } from '@snapdiff/core';
 import type { FileChange, FileContents } from './sessions.js';
 
@@ -84,10 +85,21 @@ export function coalesce<T>(key: string, run: () => Promise<T>): Promise<T> {
   return next;
 }
 
-/** `svn status` on a big working copy takes seconds and file changes arrive faster than that: never run two at once. */
-export function listVcs(mode: VcsMode, workDir: string, base: string | undefined, ignored: boolean): Promise<VcsList> {
-  return coalesce(`${recentKey(mode, workDir, base)}\0${ignored}`, async () => {
-    const list = mode === 'git' ? await gitList(workDir, base, ignored) : await svnList(workDir, base, ignored);
+/**
+ * `svn status` on a big working copy takes seconds and file changes arrive faster than that: never run two at once.
+ * `hidePatterns` (SnapDiff's own ignore setting, gitignore syntax) move matching *unversioned* files to the
+ * ignored section; versioned changes always stay visible, so nothing that would be committed is hidden.
+ */
+export function listVcs(mode: VcsMode, workDir: string, base: string | undefined, ignored: boolean, hidePatterns: string[] = []): Promise<VcsList> {
+  return coalesce(`${recentKey(mode, workDir, base)}\0${ignored}\0${hidePatterns.join('\n')}`, async () => {
+    const hide = ignore().add(hidePatterns);
+    const raw = mode === 'git' ? await gitList(workDir, base, ignored) : await svnList(workDir, base, ignored, hide);
+    const list = {
+      ...raw,
+      files: raw.files
+        .map((f) => (f.section === 'unversioned' && hide.ignores(f.path) ? { ...f, section: 'ignored' as const } : f))
+        .filter((f) => ignored || f.section !== 'ignored'),
+    };
     const changes = list.files.filter((f) => !f.section || f.section === 'missing');
     const extra = list.files.filter((f) => f.section === 'unversioned' || f.section === 'ignored');
     const files = [...changes, ...extra.slice(0, MAX_EXTRA_FILES)].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -100,10 +112,10 @@ export function listVcs(mode: VcsMode, workDir: string, base: string | undefined
 const isBinary = (b: Buffer | null) => !!b && b.subarray(0, 8000).includes(0);
 
 /** Both sides of one file the list reports; null when it reports no such file (or an ignored one). */
-export async function vcsFileContents(mode: VcsMode, workDir: string, base: string | undefined, rel: string, maxFileBytes: number): Promise<FileContents | null> {
+export async function vcsFileContents(mode: VcsMode, workDir: string, base: string | undefined, rel: string, maxFileBytes: number, hidePatterns: string[] = []): Promise<FileContents | null> {
   // The panel re-lists on every file change, so the latest list is current; list again only for a path it doesn't know.
   let list = recent.get(recentKey(mode, workDir, base));
-  if (!list?.files.some((x) => x.path === rel)) list = await listVcs(mode, workDir, base, false);
+  if (!list?.files.some((x) => x.path === rel)) list = await listVcs(mode, workDir, base, false, hidePatterns);
   const f = list.files.find((x) => x.path === rel);
   if (!f || f.section === 'ignored') return null;
   const isLarge = (b: Buffer | null) => !!b && b.length > maxFileBytes;
@@ -162,7 +174,7 @@ function svnRevision(base: string | undefined): string {
   return m[1];
 }
 
-async function svnList(workDir: string, base: string | undefined, ignored: boolean): Promise<VcsList> {
+async function svnList(workDir: string, base: string | undefined, ignored: boolean, hide: Ignore): Promise<VcsList> {
   const rev = svnRevision(base);
   const [statusXml, summaryXml] = await Promise.all([
     svn(['status', '--xml', ...(ignored ? ['--no-ignore'] : [])], workDir).then((b) => b.toString('utf8')),
@@ -193,8 +205,13 @@ async function svnList(workDir: string, base: string | undefined, ignored: boole
     if (s.item === 'missing' && !isParent(s.path)) {
       files.set(s.path, entry(s.path, 'D', 'missing', s.rev));
     } else if (s.item === 'unversioned') {
-      // svn status reports an unversioned folder as one entry; list what is inside it.
-      const inside = (await isDir(s.path)) ? await filesUnder(workDir, s.path) : [s.path];
+      // svn status reports an unversioned folder as one entry; list what is inside it, unless SnapDiff hides the folder.
+      const dir = await isDir(s.path);
+      if (dir && hide.ignores(`${s.path}/`)) {
+        files.set(`${s.path}/`, entry(`${s.path}/`, 'A', 'ignored'));
+        continue;
+      }
+      const inside = dir ? await filesUnder(workDir, s.path) : [s.path];
       for (const p of inside) files.set(p, entry(p, 'A', 'unversioned'));
     } else if (s.item === 'ignored') {
       const p = (await isDir(s.path)) ? `${s.path}/` : s.path;

@@ -10,7 +10,8 @@
   },
   "dependencies": {
     "@snapdiff/core": "0.0.0",
-    "@snapdiff/react": "0.0.0"
+    "@snapdiff/react": "0.0.0",
+    "ignore": "^7.0.17"
   },
   "license": "MIT",
   "devDependencies": {
