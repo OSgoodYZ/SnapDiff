@@ -101,6 +101,18 @@ describe('DiffView', () => {
     expect(container.querySelectorAll('td.sd-code')).toHaveLength(2500);
     expect(container.querySelector('.sd-expand')).toBeNull();
   });
+
+  test('split view: the left code column takes splitWidth; double-click the right gutter for halves again', () => {
+    const changes: (number | undefined)[] = [];
+    const { container } = render(<DiffView diff={diffText('a\n', 'b\n')} mode="split" splitWidth={30} onSplitWidthChange={(p) => changes.push(p)} />);
+    expect(container.querySelectorAll('col')[1].style.width).toBe('30%');
+    fireEvent.doubleClick(container.querySelector('td.sd-num-right')!);
+    fireEvent.doubleClick(container.querySelector('td.sd-code')!); // not the gutter
+    expect(changes).toEqual([undefined]);
+    // Without the callback, or in unified view, nothing is resizable.
+    const plain = render(<DiffView diff={diffText('a\n', 'b\n')} mode="split" splitWidth={30} />);
+    expect(plain.container.querySelector('table')!.dataset.resizable).toBeUndefined();
+  });
 });
 
 describe('DiffWorkspace', () => {

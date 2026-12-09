@@ -256,3 +256,4 @@
   padding: 2px 10px;
 }
 .sd-expand .sd-button { padding: 0 8px; margin-right: 4px; }
+.sd-table[data-resizable] .sd-num-right { cursor: col-resize; }

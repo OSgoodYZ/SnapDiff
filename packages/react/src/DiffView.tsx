@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DiffLine, FileDiff } from '@snapdiff/core';
 import { buildRows, type Reveal, type Row, type ViewMode } from './rows.js';
 import { defaultLabels, type Labels } from './labels.js';
@@ -14,6 +14,10 @@ export interface DiffViewProps {
   /** Called from the "show anyway" button on a truncated diff. */
   onShowTruncated?: () => void;
   labels?: Partial<Labels>;
+  /** Split view: the left code column's width, in % of the table. Default: the code area halved. */
+  splitWidth?: number;
+  /** Makes the right line-number gutter a drag handle for `splitWidth` (double-click: `undefined`, halves again). */
+  onSplitWidthChange?: (percent: number | undefined) => void;
 }
 
 const SIGN = { context: ' ', add: '+', del: '-' } as const;
@@ -41,12 +45,13 @@ function lineLabel(line: DiffLine): string | undefined {
   return undefined;
 }
 
-export function DiffView({ diff, oldText, mode = 'split', wrap = true, expandStep = 20, onShowTruncated, labels }: DiffViewProps) {
+export function DiffView({ diff, oldText, mode = 'split', wrap = true, expandStep = 20, onShowTruncated, labels, splitWidth, onSplitWidthChange }: DiffViewProps) {
   const L = { ...defaultLabels, ...labels };
   const [reveal, setReveal] = useState<Reveal>({});
   const [shown, setShown] = useState(ROW_STEP);
   useEffect(() => { setReveal({}); setShown(ROW_STEP); }, [diff]);
   const rows = useMemo(() => buildRows(diff, mode, oldText, reveal), [diff, mode, oldText, reveal]);
+  const drag = useRef<{ x: number; divider: number; gutter: number; width: number; scale: number } | null>(null);
 
   if (diff.truncated) {
     return (
@@ -120,11 +125,36 @@ export function DiffView({ diff, oldText, mode = 'split', wrap = true, expandSte
     }
   };
 
+  // Split view: drag the right gutter to move the divider. Layout px (offset*) and screen px (client*) differ
+  // under CSS zoom, so the pointer's movement is scaled by their ratio.
+  const resizable = mode === 'split' && onSplitWidthChange;
+  const gutterOf = (e: React.SyntheticEvent) => (e.target as Element).closest<HTMLElement>('td.sd-num-right');
+  const resize = resizable && {
+    onPointerDown: (e: React.PointerEvent<HTMLTableElement>) => {
+      const gutter = gutterOf(e);
+      const table = e.currentTarget;
+      drag.current = gutter && e.button === 0 ? { x: e.clientX, divider: gutter.offsetLeft, gutter: gutter.offsetWidth,
+        width: table.offsetWidth, scale: table.offsetWidth / table.getBoundingClientRect().width } : null;
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLTableElement>) => {
+      const d = drag.current;
+      if (!d) return;
+      if (!(e.buttons & 1)) { drag.current = null; return; } // released outside the window
+      // Captured from the first move, not the press: a captured double-click would land on the table, not the gutter.
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const left = d.divider + (e.clientX - d.x) * d.scale - d.gutter; // the left code column, px
+      const max = d.width - 2 * d.gutter - d.width * 0.1; // keep 10% on either side
+      resizable(Math.max(d.width * 0.1, Math.min(max, left)) / d.width * 100);
+    },
+    onPointerUp: () => { drag.current = null; },
+    onDoubleClick: (e: React.MouseEvent) => { if (gutterOf(e)) resizable(undefined); },
+  };
+
   return (
-    <table className={`sd-table sd-${mode}`} data-wrap={wrap ? 'true' : 'false'}>
+    <table className={`sd-table sd-${mode}`} data-wrap={wrap ? 'true' : 'false'} data-resizable={resizable ? 'true' : undefined} {...resize}>
       <colgroup>
         {mode === 'split'
-          ? <><col className="sd-col-num" /><col /><col className="sd-col-num" /><col /></>
+          ? <><col className="sd-col-num" /><col style={splitWidth ? { width: `${splitWidth}%` } : undefined} /><col className="sd-col-num" /><col /></>
           : <><col className="sd-col-num" /><col className="sd-col-num" /><col /></>}
       </colgroup>
       <tbody>

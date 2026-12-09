@@ -28,6 +28,9 @@ function loadPrefs(projectId: string): Prefs {
 const WIDE_PX = 900;
 /** Panel zoom (Ctrl+wheel over the panel), shared by every project. */
 const ZOOM_KEY = 'snapdiff:zoom';
+const LIST_WIDTH_KEY = 'snapdiff:listWidth';
+const SPLIT_WIDTH_KEY = 'snapdiff:splitWidth';
+const LIST_WIDTH = 240;
 const zoomStep = (z: number, dir: 'in' | 'out') => Math.min(3, Math.max(0.5, Math.round((z + (dir === 'in' ? 0.1 : -0.1)) * 10) / 10));
 /** Pause before re-listing for changes seen during a load, so a busy folder isn't listed back to back. */
 const LIVE_REFRESH_GAP_MS = 2000;
@@ -127,7 +130,9 @@ const HOST_CSS = `
 .sdx-body { flex: 1; min-height: 0; display: flex; }
 .sdx-body[data-wide="false"] { flex-direction: column; }
 .sdx-list { overflow: auto; background: var(--color-bg-card); flex-shrink: 0; }
-.sdx-body[data-wide="true"] .sdx-list { width: 240px; border-right: 1px solid var(--color-border); }
+.sdx-body[data-wide="true"] .sdx-list { width: 240px; max-width: calc(100% - 200px); border-right: 1px solid var(--color-border); }
+.sdx-sash { flex-shrink: 0; width: 5px; margin: 0 -3px 0 -2px; position: relative; z-index: 1; cursor: col-resize; touch-action: none; user-select: none; }
+.sdx-sash:hover, .sdx-sash:active { background: var(--color-accent); }
 .sdx-body[data-wide="false"] .sdx-list { max-height: 30%; border-bottom: 1px solid var(--color-border); }
 .sdx-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--color-bg-card); }
 .sdx-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
@@ -319,6 +324,17 @@ function SnapDiffPanel(props: SessionPanelProps) {
   // Ctrl+wheel over the panel zooms the panel only (CSS zoom on the root), not the whole page.
   const [zoom, setZoom] = useState(() => Number(localStorage.getItem(ZOOM_KEY)) || 1);
   useEffect(() => { localStorage.setItem(ZOOM_KEY, String(zoom)); }, [zoom]);
+
+  // Widths: drag the list's right edge (wide layout) or the split view's right gutter; double-click resets. App-wide, like zoom.
+  const [listWidth, setListWidth] = useState(() => Number(localStorage.getItem(LIST_WIDTH_KEY)) || LIST_WIDTH);
+  const [splitWidth, setSplitWidth] = useState(() => Number(localStorage.getItem(SPLIT_WIDTH_KEY)) || undefined);
+  useEffect(() => { localStorage.setItem(LIST_WIDTH_KEY, String(listWidth)); }, [listWidth]);
+  useEffect(() => {
+    if (splitWidth) localStorage.setItem(SPLIT_WIDTH_KEY, String(splitWidth));
+    else localStorage.removeItem(SPLIT_WIDTH_KEY);
+  }, [splitWidth]);
+  const listRef = useRef<HTMLDivElement>(null);
+  const listDrag = useRef<{ x: number; width: number; max: number; scale: number } | null>(null);
   useEffect(() => {
     const el = rootRef.current!;
     // Browser: a DOM wheel event. React's onWheel is passive, so it couldn't stop the page zoom.
@@ -567,7 +583,8 @@ function SnapDiffPanel(props: SessionPanelProps) {
   else if (file.binary || loaded?.binary) view = note(T.binary);
   else if (file.tooLarge || loaded?.tooLarge) view = note(T.tooLarge);
   else if (!diff || !loaded) view = note(T.loading);
-  else view = <DiffView diff={diff} oldText={loaded.oldText} mode={mode} wrap={wrap} labels={viewLabels[lang]} />;
+  else view = <DiffView diff={diff} oldText={loaded.oldText} mode={mode} wrap={wrap} labels={viewLabels[lang]}
+    splitWidth={splitWidth} onSplitWidthChange={setSplitWidth} />;
 
   return (
     <div ref={rootRef} className="sd-root sdx" data-term-container style={{ zoom }} onKeyDown={openFind}>
@@ -623,11 +640,28 @@ function SnapDiffPanel(props: SessionPanelProps) {
       {truncatedScan && <div className="sdx-warn">{T.truncatedScan}</div>}
       <div className="sdx-body" data-wide={wide ? 'true' : 'false'}>
         {files.length > 0 && (
-          <div className="sdx-list">
+          <div ref={listRef} className="sdx-list" style={wide ? { width: listWidth } : undefined}>
             <FileList files={files} selected={selected} onSelect={setSelected} tree={prefs.tree} labels={viewLabels[lang]}
               onContextMenu={(e, target) => setMenu({ x: e.clientX, y: e.clientY, target })}
               onChangelistMove={source === 'svn' ? moveToChangelist : undefined} />
           </div>
+        )}
+        {files.length > 0 && wide && (
+          // Layout px and screen px differ under CSS zoom: the pointer's movement is scaled by their ratio.
+          <div className="sdx-sash" role="separator" aria-orientation="vertical"
+            onPointerDown={(e) => {
+              const list = listRef.current!;
+              const max = list.parentElement!.offsetWidth - 200; // as the CSS max-width
+              listDrag.current = { x: e.clientX, width: Math.min(listWidth, max), max, scale: list.offsetWidth / list.getBoundingClientRect().width };
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={(e) => {
+              const d = listDrag.current;
+              if (d && e.currentTarget.hasPointerCapture(e.pointerId)) {
+                setListWidth(Math.round(Math.max(120, Math.min(d.max, d.width + (e.clientX - d.x) * d.scale))));
+              }
+            }}
+            onDoubleClick={() => setListWidth(LIST_WIDTH)} />
         )}
         {menu && openMenu && <ContextMenu x={menu.x} y={menu.y} items={openMenu.items} onClose={closeMenu} />}
         <div className="sdx-main">
