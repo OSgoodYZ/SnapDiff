@@ -85,13 +85,13 @@ function Chevron({ open }: { open: boolean }) {
 
 export function FileList({ files, selected, onSelect, tree = false, onContextMenu, labels }: FileListProps) {
   const L = { ...defaultLabels, ...labels };
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set()); // groups and folders start collapsed
   // Shift / Ctrl multi-selection (empty: just `selected`); `anchor` is where a Shift range starts.
   const [marked, setMarked] = useState<readonly string[]>([]);
   const [anchor, setAnchor] = useState<string | null>(null);
   if (files.length === 0) return <div className="sd-message">{L.noFiles}</div>;
 
-  const toggle = (key: string) => setCollapsed((prev) => {
+  const toggle = (key: string) => setExpanded((prev) => {
     const next = new Set(prev);
     if (!next.delete(key)) next.add(key);
     return next;
@@ -170,7 +170,7 @@ export function FileList({ files, selected, onSelect, tree = false, onContextMen
   const nodes = (list: TreeNode[], depth: number, scope: string): ReactNode => list.map((n) => {
     if (n.kind === 'file') return fileRow(n.item, depth, n.name);
     const key = `${scope}/${n.path}`;
-    const open = !collapsed.has(key);
+    const open = expanded.has(key);
     return (
       <Fragment key={key}>
         <li>
@@ -200,7 +200,7 @@ export function FileList({ files, selected, onSelect, tree = false, onContextMen
       {!grouped ? group(files, 0, 'changes') : order.map((g) => {
         const items = files.filter((f) => groupOf(f) === g);
         if (!items.length) return null;
-        const open = !collapsed.has(g);
+        const open = expanded.has(g);
         return (
           <Fragment key={g}>
             <li>

@@ -37,16 +37,21 @@ describe('buildTree', () => {
 });
 
 describe('FileList', () => {
-  test('sections appear only when some file has one, and folders collapse', () => {
+  test('sections appear only when some file has one; groups and folders start collapsed and expand on click', () => {
     const files = [item('src/a.ts'), item('src/b.ts', { status: 'A', section: 'unversioned' }), item('gone.txt', { status: 'D', section: 'missing' })];
     const { getByText, queryByText, container } = render(
       <FileList files={files} selected={null} onSelect={() => {}} tree labels={{ fileCount: (n) => `${n}f` }} />);
     expect(container.querySelectorAll('.sd-section')).toHaveLength(3);
+    expect(container.querySelectorAll('.sd-file')).toHaveLength(0);
+    fireEvent.click(getByText('Unversioned files'));
+    expect(queryByText('b.ts')).toBeNull(); // its folder is still collapsed
+    fireEvent.click(getByText('src'));
     expect(container.textContent).toContain('?b.ts');
+    fireEvent.click(getByText('Locally deleted files'));
     expect(container.textContent).toContain('!gone.txt');
+    expect(queryByText('a.ts')).toBeNull();
     fireEvent.click(getByText('Unversioned files'));
     expect(queryByText('b.ts')).toBeNull();
-    expect(getByText('a.ts')).toBeTruthy();
 
     cleanup();
     const plain = render(<FileList files={[item('src/a.ts')]} selected={null} onSelect={() => {}} />);
@@ -69,6 +74,8 @@ describe('FileList', () => {
     const files = [item('a.ts'), item('lib/x/b.ts', { status: 'A', section: 'unversioned' })];
     const { getByText } = render(
       <FileList files={files} selected={null} onSelect={() => {}} tree onContextMenu={(_, t) => targets.push({ ...t, items: t.items?.map((f) => f.path) })} />);
+    fireEvent.click(getByText('Unversioned files'));
+    fireEvent.click(getByText('lib/x'));
     expect(fireEvent.contextMenu(getByText('b.ts'))).toBe(false); // browser menu suppressed
     fireEvent.contextMenu(getByText('lib/x'));
     expect(targets).toEqual([
