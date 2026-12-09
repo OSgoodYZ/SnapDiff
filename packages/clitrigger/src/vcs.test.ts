@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { coalesce, detectVcs, listVcs, vcsFileContents } from './vcs.js';
+import { coalesce, detectVcs, listVcs, svnSetChangelist, vcsFileContents } from './vcs.js';
 
 let tmp: string;
 beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'snapdiff-vcs-')); });
@@ -153,6 +153,18 @@ describe.skipIf(!hasSvn)('svn mode', () => {
     expect(await vcsFileContents('svn', wc, undefined, 'icon@2x.txt', MAX)).toMatchObject({ oldText: 'i1\n', newText: 'i2\n' });
     expect(await vcsFileContents('svn', wc, undefined, '한글.txt', MAX)).toMatchObject({ oldText: 'k1\n', newText: 'k2\n' });
     expect(await vcsFileContents('svn', wc, undefined, 'sub/b.txt', MAX)).toMatchObject({ status: 'D', oldText: 'b1\n' });
+  });
+
+  test('moves files onto a changelist, between changelists and off them', async () => {
+    for (const rel of ['a.txt', '한글.txt', 'icon@2x.txt']) write(wc, rel, 'changed\n');
+    const lists = async () => (await listVcs('svn', wc, undefined, false)).files.map((f) => `${f.path} [${f.changelist ?? ''}]`);
+
+    await svnSetChangelist(wc, ['a.txt', '한글.txt', 'icon@2x.txt'], '작업');
+    expect(await lists()).toEqual(['a.txt [작업]', 'icon@2x.txt [작업]', '한글.txt [작업]']);
+    await svnSetChangelist(wc, ['한글.txt'], 'other');
+    await svnSetChangelist(wc, ['icon@2x.txt'], null);
+    expect(await lists()).toEqual(['a.txt [작업]', 'icon@2x.txt []', '한글.txt [other]']);
+    await expect(svnSetChangelist(wc, ['no-such.txt'], 'other')).rejects.toThrow(/not found|don't exist/);
   });
 
   test('a hidden unversioned folder is one ignored entry, not listed file by file', async () => {

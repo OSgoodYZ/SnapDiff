@@ -395,6 +395,22 @@ function SnapDiffPanel(props: SessionPanelProps) {
     setTimeout(() => setNotice(null), 4000);
   };
 
+  // Shows the move at once: the re-list (svn status) can take seconds on a big working copy.
+  const moveToChangelist = async (items: FileListItem[], changelist: string | null) => {
+    try {
+      await fetchJson(`sessions/${sessionId}/changelist`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths: items.map((f) => f.path), changelist }),
+      });
+      const moved = new Set(items.map((f) => f.path));
+      setFiles((list) => list.map((f) => (moved.has(f.path) ? { ...f, changelist: changelist ?? undefined } : f)));
+    } catch (e) {
+      setNotice((e as Error).message);
+      setTimeout(() => setNotice(null), 4000);
+    }
+    refresh();
+  };
+
   // Snapshot mode hides any path; git / svn modes hide only unversioned files (versioned changes stay listed).
   const menuOf = (t: FileListTarget): { items: MenuItem[]; note?: string } | null => {
     if (t.group === 'ignored') return null;
@@ -486,7 +502,8 @@ function SnapDiffPanel(props: SessionPanelProps) {
         {files.length > 0 && (
           <div className="sdx-list">
             <FileList files={files} selected={selected} onSelect={setSelected} tree={prefs.tree} labels={viewLabels[lang]}
-              onContextMenu={(e, target) => setMenu({ x: e.clientX, y: e.clientY, target })} />
+              onContextMenu={(e, target) => setMenu({ x: e.clientX, y: e.clientY, target })}
+              onChangelistMove={source === 'svn' ? moveToChangelist : undefined} />
           </div>
         )}
         {menu && openMenu && <ContextMenu x={menu.x} y={menu.y} items={openMenu.items} note={openMenu.note} onClose={closeMenu} />}

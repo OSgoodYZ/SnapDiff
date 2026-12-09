@@ -228,6 +228,22 @@ async function svnList(workDir: string, base: string | undefined, ignored: boole
   return { files: [...files.values()], truncated: false, base: /^\d+$/.test(rev) ? `r${rev}` : rev, resolved: rev };
 }
 
+/** Paths per svn call, so a big selection stays under Windows' 32K command line. */
+const CHANGELIST_BATCH = 100;
+
+/**
+ * Moves files onto the svn changelist `changelist`, or off any changelist when it is null.
+ * ponytail: paths go on the command line, which svn reads in the ANSI code page (949 covers Korean);
+ * a name outside it fails with "not found". A --targets file has the same limit.
+ */
+export async function svnSetChangelist(workDir: string, paths: string[], changelist: string | null): Promise<void> {
+  for (let i = 0; i < paths.length; i += CHANGELIST_BATCH) {
+    // './' keeps a leading '-' from reading as an option; the trailing '@' keeps an '@' in the name from reading as a peg revision.
+    const targets = paths.slice(i, i + CHANGELIST_BATCH).map((p) => `./${p}@`);
+    await svn(['changelist', ...(changelist === null ? ['--remove'] : [changelist]), ...targets], workDir);
+  }
+}
+
 async function filesUnder(workDir: string, rel: string): Promise<string[]> {
   // ponytail: reads the whole folder before the MAX_EXTRA_FILES cut; walk lazily if huge unversioned folders show up.
   const entries = await fsp.readdir(path.join(workDir, rel), { recursive: true, withFileTypes: true });

@@ -3,7 +3,7 @@ import type { Request, Response } from 'express';
 import { toUnifiedPatch } from '@snapdiff/core';
 import type { ExtensionContext } from './host-types.js';
 import { SessionDiffs, type SessionState } from './sessions.js';
-import { detectVcs, listVcs, vcsFileContents, type VcsMode } from './vcs.js';
+import { detectVcs, listVcs, svnSetChangelist, vcsFileContents, type VcsMode } from './vcs.js';
 
 export function activate(ctx: ExtensionContext): void {
   const scanOptions = (projectId?: string) => ({
@@ -72,6 +72,17 @@ export function activate(ctx: ExtensionContext): void {
     }
     if (!contents) { res.status(404).json({ error: 'File has no changes' }); return; }
     res.json(contents);
+  }));
+
+  /** Body { paths, changelist }: moves the files onto that svn changelist; changelist null takes them off. */
+  ctx.router.post('/sessions/:id/changelist', handle(async (req, res) => {
+    const { paths, changelist } = (req.body ?? {}) as { paths?: unknown; changelist?: unknown };
+    const validName = changelist === null || (typeof changelist === 'string' && changelist !== '' && !changelist.startsWith('-'));
+    if (!Array.isArray(paths) || !paths.length || !paths.every((p) => typeof p === 'string' && p) || !validName) {
+      throw new Error('Expected { paths: string[], changelist: string | null }');
+    }
+    await svnSetChangelist(sessionOf(req.params.id).workDir, paths as string[], changelist as string | null);
+    res.json({ ok: true });
   }));
 
   ctx.router.get('/sessions/:id/patch', handle(async (req, res) => {

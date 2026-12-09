@@ -84,6 +84,39 @@ describe('FileList', () => {
     ]);
   });
 
+  test('file rows drag between the plain changes and changelist groups', () => {
+    const files = [item('a.ts'), item('b.ts'), item('c.ts', { changelist: 'alpha' }), item('n.ts', { status: 'A', section: 'unversioned' })];
+    const moves: Array<[string[], string | null]> = [];
+    let selected: string | null = 'a.ts';
+    const ui = (list = files) => <FileList files={list} selected={selected} onSelect={(p) => { selected = p; }}
+      onChangelistMove={(items, cl) => moves.push([items.map((f) => f.path), cl])} />;
+    const { getByText, rerender, container } = render(ui());
+    const dataTransfer = { setData: () => {}, effectAllowed: '', dropEffect: '' };
+    const drag = (from: string, to: string) => {
+      fireEvent.dragStart(getByText(from), { dataTransfer });
+      const over = fireEvent.dragOver(getByText(to), { dataTransfer });
+      fireEvent.drop(getByText(to), { dataTransfer });
+      return !over; // false = the drop was refused (dragover not cancelled)
+    };
+    fireEvent.click(getByText('Changes'));
+    fireEvent.click(getByText('alpha'));
+    fireEvent.click(getByText('Unversioned files'));
+    rerender(ui());
+
+    fireEvent.click(getByText('b.ts'), { shiftKey: true }); // select a.ts + b.ts
+    rerender(ui());
+    expect(drag('b.ts', 'alpha')).toBe(true);
+    expect(drag('c.ts', 'a.ts')).toBe(true); // a row of the group works as well as its header
+    expect(drag('a.ts', 'Changes')).toBe(false); // already there
+    expect(drag('c.ts', 'Unversioned files')).toBe(false);
+    expect(container.querySelector('.sd-file[title="n.ts"]')!.getAttribute('draggable')).toBe('false');
+    expect(moves).toEqual([[['a.ts', 'b.ts'], 'alpha'], [['c.ts'], null]]);
+
+    rerender(ui([item('c.ts', { changelist: 'alpha' })])); // nothing left in plain changes: its header stays as a drop target
+    expect(drag('c.ts', 'Changes')).toBe(true);
+    expect(moves.at(-1)).toEqual([['c.ts'], null]);
+  });
+
   test('Shift selects a range in display order, Ctrl toggles; right-click on the selection reports all of it', () => {
     const files = ['a.ts', 'b.ts', 'c.ts', 'd.ts'].map((p) => item(p));
     let selected: string | null = 'a.ts';

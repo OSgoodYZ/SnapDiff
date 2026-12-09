@@ -1,4 +1,4 @@
-import { Fragment, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { Fragment, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import type { ChangedFile } from '@snapdiff/core';
 import { defaultLabels, type Labels } from './labels.js';
 
@@ -21,6 +21,11 @@ export interface FileListProps {
   tree?: boolean;
   /** Right-click on a file row or a folder row (the browser menu is suppressed only when this is set). */
   onContextMenu?: (event: MouseEvent, target: FileListTarget) => void;
+  /**
+   * Set: file rows (and a Shift / Ctrl selection) drag onto the plain changes or a changelist group;
+   * `changelist` null = off any changelist. Files in a section don't drag.
+   */
+  onChangelistMove?: (items: FileListItem[], changelist: string | null) => void;
   labels?: Partial<Labels>;
 }
 
@@ -83,12 +88,14 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
-export function FileList({ files, selected, onSelect, tree = false, onContextMenu, labels }: FileListProps) {
+export function FileList({ files, selected, onSelect, tree = false, onContextMenu, onChangelistMove, labels }: FileListProps) {
   const L = { ...defaultLabels, ...labels };
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set()); // groups and folders start collapsed
   // Shift / Ctrl multi-selection (empty: just `selected`); `anchor` is where a Shift range starts.
   const [marked, setMarked] = useState<readonly string[]>([]);
   const [anchor, setAnchor] = useState<string | null>(null);
+  const dragged = useRef<FileListItem[]>([]);
+  const [dropGroup, setDropGroup] = useState<string | null>(null);
   if (files.length === 0) return <div className="sd-message">{L.noFiles}</div>;
 
   const toggle = (key: string) => setExpanded((prev) => {
@@ -141,15 +148,45 @@ export function FileList({ files, selected, onSelect, tree = false, onContextMen
     onContextMenu(e, { kind: 'file', path: f.path, group: groupOf(f), items });
   });
 
+  // Drag: the dragged row, or the whole selection when the row is in it. Drop: any row of the plain changes or a changelist group.
+  const dragStart = (f: FileListItem) => (e: DragEvent) => {
+    dragged.current = (isSelected(f.path) && marks.length > 1 ? marks.map((p) => byPath.get(p)!) : [f]).filter((x) => !x.section);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', dragged.current.map((x) => x.path).join('\n'));
+  };
+  const changelistOf = (g: string) => (g === 'changes' ? null : g.startsWith(CHANGELIST) ? g.slice(CHANGELIST.length) : undefined);
+  const dropTarget = (e: DragEvent) => {
+    const g = (e.target as Element).closest('[data-group]')?.getAttribute('data-group');
+    return g && changelistOf(g) !== undefined && dragged.current.some((f) => groupOf(f) !== g) ? g : null;
+  };
+  const dragEnd = () => { dragged.current = []; setDropGroup(null); };
+  const drop = onChangelistMove && {
+    onDragOver: (e: DragEvent) => {
+      const g = dropTarget(e);
+      if (g) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; }
+      if (g !== dropGroup) setDropGroup(g);
+    },
+    onDragLeave: (e: DragEvent) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropGroup(null); },
+    onDrop: (e: DragEvent) => {
+      const g = dropTarget(e);
+      const items = dragged.current.filter((f) => groupOf(f) !== g);
+      dragEnd();
+      if (!g) return;
+      e.preventDefault();
+      onChangelistMove(items, changelistOf(g)!);
+    },
+  };
+
   const fileRow = (f: FileListItem, depth: number, name?: string) => {
     visible.push(f.path);
     const slash = f.path.replace(/\/$/, '').lastIndexOf('/');
     const letter = f.section ? SECTION_LETTER[f.section] : f.status;
     const on = isSelected(f.path);
+    const canDrag = !!onChangelistMove && !f.section;
     return (
-      <li key={f.path} role="option" aria-selected={on}>
+      <li key={f.path} role="option" aria-selected={on} data-group={groupOf(f)}>
         <button type="button" className="sd-file" data-selected={on} onClick={(e) => click(e, f.path)} title={f.path}
-          onContextMenu={fileMenu(f)}
+          onContextMenu={fileMenu(f)} draggable={canDrag} onDragStart={canDrag ? dragStart(f) : undefined} onDragEnd={canDrag ? dragEnd : undefined}
           style={depth ? { paddingLeft: depth * INDENT_PX + 10 } : undefined}>
           <span className={`sd-status sd-status-${f.section === 'ignored' ? 'I' : f.status}`}>{letter}</span>
           <span className="sd-file-name">
@@ -173,7 +210,7 @@ export function FileList({ files, selected, onSelect, tree = false, onContextMen
     const open = expanded.has(key);
     return (
       <Fragment key={key}>
-        <li>
+        <li data-group={scope}>
           <button type="button" className="sd-dir" aria-expanded={open} onClick={() => toggle(key)} title={n.path}
             onContextMenu={menu({ kind: 'dir', path: n.path, group: scope })}
             style={{ paddingLeft: depth * INDENT_PX + 6 }}>
@@ -196,15 +233,16 @@ export function FileList({ files, selected, onSelect, tree = false, onContextMen
   const order = ['changes', ...changelists, 'unversioned', 'missing', 'ignored'];
   const title = (g: string) => (g.startsWith(CHANGELIST) ? g.slice(CHANGELIST.length) : L.sections[g as keyof Labels['sections']]);
   return (
-    <ul className="sd-files" role="listbox" aria-label="Changed files" aria-multiselectable="true" onKeyDown={keyDown}>
+    <ul className="sd-files" role="listbox" aria-label="Changed files" aria-multiselectable="true" onKeyDown={keyDown} {...drop}>
       {!grouped ? group(files, 0, 'changes') : order.map((g) => {
         const items = files.filter((f) => groupOf(f) === g);
-        if (!items.length) return null;
+        // An empty "changes" header stays while changelists exist: the drop target for taking files off them.
+        if (!items.length && !(g === 'changes' && onChangelistMove && changelists.length)) return null;
         const open = expanded.has(g);
         return (
           <Fragment key={g}>
-            <li>
-              <button type="button" className="sd-dir sd-section" aria-expanded={open} onClick={() => toggle(g)}>
+            <li data-group={g}>
+              <button type="button" className="sd-dir sd-section" aria-expanded={open} onClick={() => toggle(g)} data-drop={dropGroup === g || undefined}>
                 <Chevron open={open} />
                 <span className="sd-dir-name">{title(g)}</span>
                 <span className="sd-dir-count">{L.fileCount(items.length)}</span>
