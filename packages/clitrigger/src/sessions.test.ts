@@ -46,6 +46,37 @@ describe('SessionDiffs', () => {
     expect(c).toMatchObject({ oldText: 'a\nb\n', newText: 'a\nB\nc\n' });
   });
 
+  test('+/- counts follow every edit (cached by content, not by path)', async () => {
+    write('edit.txt', 'a\n');
+    const state = await started();
+    const counts = async () => (await diffs.listChanges(state, 'p1')).files.map((f) => [f.additions, f.deletions]);
+    write('edit.txt', 'a\nb\n');
+    expect(await counts()).toEqual([[1, 0]]);
+    write('edit.txt', 'x\n');
+    expect(await counts()).toEqual([[1, 1]]);
+    write('edit.txt', 'a\nb\n'); // back to the first edit
+    expect(await counts()).toEqual([[1, 0]]);
+  });
+
+  test('projects whose panel uses git / svn skip the start snapshot (kept across restarts); snapshot mode still gets one', async () => {
+    write('a.txt', 'x\n');
+    await diffs.setSource('p1', 'svn');
+    await diffs.onSessionStart('s1', 'p1', work);
+    expect(await diffs.getState('s1')).toBeNull();
+    await diffs.onSessionStart('other', 'p2', work); // other projects unchanged
+    expect(await diffs.getState('other')).not.toBeNull();
+
+    const restarted = new SessionDiffs(path.join(tmp, 'data'), () => '', () => ({}));
+    await restarted.onSessionStart('s2', 'p1', work);
+    expect(await restarted.getState('s2')).toBeNull();
+    // Switching that session to snapshot mode takes its baseline then.
+    expect(await restarted.ensureState('s2', 'p1', work)).toMatchObject({ sessionId: 's2' });
+
+    await restarted.setSource('p1', 'snapshot');
+    await restarted.onSessionStart('s3', 'p1', work);
+    expect(await restarted.getState('s3')).not.toBeNull();
+  });
+
   test('the start promise resolves only after the baseline is saved (edits right after it are seen)', async () => {
     write('a.txt', 'before\n');
     await diffs.onSessionStart('fast', 'p1', work);

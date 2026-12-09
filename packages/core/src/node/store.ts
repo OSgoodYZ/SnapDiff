@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -59,21 +58,33 @@ export function openStore(dir: string): Store {
     try { return JSON.parse(await fsp.readFile(cachePath(root), 'utf8')); } catch { return undefined; }
   }
 
+  /** Hashes of the blobs on disk: a readdir per prefix folder, not a stat per file (50,000 sync stats blocked ~9 s). */
+  async function storedBlobs(): Promise<Set<string>> {
+    const blobsDir = path.join(dir, 'blobs');
+    let prefixes: string[];
+    try { prefixes = await fsp.readdir(blobsDir); } catch { return new Set(); }
+    const lists = await Promise.all(prefixes.map(async (p) => (await fsp.readdir(path.join(blobsDir, p)).catch(() => [])).map((rest) => p + rest)));
+    return new Set(lists.flat());
+  }
+
   async function scanAndCache(root: string, opts: ScanOptions, keep: boolean): Promise<ScanResult> {
     const absRoot = normalizeRoot(root);
-    const written = new Set<string>();
+    const stored = keep ? await storedBlobs() : null;
+    const cache = await loadCache(absRoot);
     const result = await scanWorkingTree(absRoot, opts, {
-      cache: await loadCache(absRoot),
-      wantContent: keep ? (hash) => !fs.existsSync(blobPath(hash)) : undefined,
-      onContent: keep
+      cache,
+      wantContent: stored ? (hash) => !stored.has(hash) : undefined,
+      onContent: stored
         ? async (hash, content) => {
-          if (written.has(hash) || fs.existsSync(blobPath(hash))) return;
-          written.add(hash);
+          if (stored.has(hash)) return;
+          stored.add(hash);
           await writeAtomic(blobPath(hash), await gzip(content));
         }
         : undefined,
     });
-    await writeAtomic(cachePath(absRoot), JSON.stringify(result.cache));
+    // Nothing re-hashed and no file gone: the cache is the same (megabytes for a big tree), so don't rewrite it.
+    const unchanged = cache && result.hashed === 0 && Object.keys(result.cache).length === Object.keys(cache).length;
+    if (!unchanged) await writeAtomic(cachePath(absRoot), JSON.stringify(result.cache));
     return result;
   }
 
@@ -143,15 +154,10 @@ export function openStore(dir: string): Store {
       const referenced = new Set<string>();
       for (const m of await allManifests()) for (const f of Object.values(m.files)) referenced.add(f.hash);
       let removedBlobs = 0;
-      const blobsDir = path.join(dir, 'blobs');
-      let prefixes: string[];
-      try { prefixes = await fsp.readdir(blobsDir); } catch { return { removedBlobs }; }
-      for (const p of prefixes) {
-        for (const rest of await fsp.readdir(path.join(blobsDir, p))) {
-          if (referenced.has(p + rest)) continue;
-          await fsp.rm(path.join(blobsDir, p, rest), { force: true });
-          removedBlobs++;
-        }
+      for (const name of await storedBlobs()) {
+        if (referenced.has(name)) continue;
+        await fsp.rm(path.join(dir, 'blobs', name.slice(0, 2), name.slice(2)), { force: true });
+        removedBlobs++;
       }
       return { removedBlobs };
     }),

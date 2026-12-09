@@ -2,8 +2,8 @@ import { Fragment, useRef, useState, type DragEvent, type KeyboardEvent, type Mo
 import type { ChangedFile } from '@snapdiff/core';
 import { defaultLabels, type Labels } from './labels.js';
 
-/** Where a file sits in a version-controlled folder; none = an ordinary change. */
-export type FileSection = 'unversioned' | 'missing' | 'ignored';
+/** Where a file sits in a version-controlled folder; none = an ordinary change. excluded: a change set apart by the user's patterns. */
+export type FileSection = 'unversioned' | 'missing' | 'ignored' | 'excluded';
 
 export interface FileListItem extends ChangedFile {
   additions?: number;
@@ -22,8 +22,8 @@ export interface FileListProps {
   /** Right-click on a file row or a folder row (the browser menu is suppressed only when this is set). */
   onContextMenu?: (event: MouseEvent, target: FileListTarget) => void;
   /**
-   * Set: file rows (and a Shift / Ctrl selection) drag onto the plain changes or a changelist group;
-   * `changelist` null = off any changelist. Files in a section don't drag.
+   * Set: file rows (and a Shift / Ctrl selection) and folder rows (every file under it in that group)
+   * drag onto the plain changes or a changelist group; `changelist` null = off any changelist. Files in a section don't drag.
    */
   onChangelistMove?: (items: FileListItem[], changelist: string | null) => void;
   labels?: Partial<Labels>;
@@ -75,10 +75,13 @@ export function buildTree(files: FileListItem[]): TreeNode[] {
   return [...top.filter((k) => k.kind === 'dir'), ...top.filter((k) => k.kind === 'file')];
 }
 
+/** Every file under a tree node. */
+const filesIn = (n: TreeNode): FileListItem[] => (n.kind === 'file' ? [n.item] : n.children.flatMap(filesIn));
+
 const CHANGELIST = 'changelist:';
 /** Group of a file: a section, a changelist (sections win: a locally deleted file stays under "missing"), or plain changes. */
 const groupOf = (f: FileListItem) => f.section ?? (f.changelist ? `${CHANGELIST}${f.changelist}` : 'changes');
-const SECTION_LETTER: Record<FileSection, string> = { unversioned: '?', missing: '!', ignored: 'I' };
+const SECTION_LETTER: Partial<Record<FileSection, string>> = { unversioned: '?', missing: '!', ignored: 'I' }; // others: the status
 const INDENT_PX = 14;
 
 function Chevron({ open }: { open: boolean }) {
@@ -107,7 +110,8 @@ export function FileList({ files, selected, onSelect, tree = false, onContextMen
 
   const byPath = new Map(files.map((f) => [f.path, f]));
   const marks = marked.filter((p) => byPath.has(p)); // a refresh may have dropped some
-  const isSelected = (p: string) => (marks.length ? marks.includes(p) : p === selected);
+  const markSet = new Set(marks); // asked once per row: a Shift range can hold thousands
+  const isSelected = (p: string) => (marks.length ? markSet.has(p) : p === selected);
   const visible: string[] = []; // file rows in display order, filled while rendering below (Shift ranges, arrow keys)
 
   const pick = (p: string, how: 'one' | 'range' | 'toggle') => {
@@ -148,9 +152,10 @@ export function FileList({ files, selected, onSelect, tree = false, onContextMen
     onContextMenu(e, { kind: 'file', path: f.path, group: groupOf(f), items });
   });
 
-  // Drag: the dragged row, or the whole selection when the row is in it. Drop: any row of the plain changes or a changelist group.
-  const dragStart = (f: FileListItem) => (e: DragEvent) => {
-    dragged.current = (isSelected(f.path) && marks.length > 1 ? marks.map((p) => byPath.get(p)!) : [f]).filter((x) => !x.section);
+  // Drag: the dragged file, the whole selection when the file is in it, or every file under a dragged folder.
+  // Drop: any row of the plain changes or a changelist group.
+  const dragStart = (items: () => FileListItem[]) => (e: DragEvent) => {
+    dragged.current = items().filter((x) => !x.section);
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('text/plain', dragged.current.map((x) => x.path).join('\n'));
   };
@@ -180,13 +185,14 @@ export function FileList({ files, selected, onSelect, tree = false, onContextMen
   const fileRow = (f: FileListItem, depth: number, name?: string) => {
     visible.push(f.path);
     const slash = f.path.replace(/\/$/, '').lastIndexOf('/');
-    const letter = f.section ? SECTION_LETTER[f.section] : f.status;
+    const letter = (f.section && SECTION_LETTER[f.section]) || f.status;
     const on = isSelected(f.path);
     const canDrag = !!onChangelistMove && !f.section;
     return (
       <li key={f.path} role="option" aria-selected={on} data-group={groupOf(f)}>
         <button type="button" className="sd-file" data-selected={on} onClick={(e) => click(e, f.path)} title={f.path}
-          onContextMenu={fileMenu(f)} draggable={canDrag} onDragStart={canDrag ? dragStart(f) : undefined} onDragEnd={canDrag ? dragEnd : undefined}
+          onContextMenu={fileMenu(f)} draggable={canDrag} onDragEnd={canDrag ? dragEnd : undefined}
+          onDragStart={canDrag ? dragStart(() => (isSelected(f.path) && marks.length > 1 ? marks.map((p) => byPath.get(p)!) : [f])) : undefined}
           style={depth ? { paddingLeft: depth * INDENT_PX + 10 } : undefined}>
           <span className={`sd-status sd-status-${f.section === 'ignored' ? 'I' : f.status}`}>{letter}</span>
           <span className="sd-file-name">
@@ -208,11 +214,13 @@ export function FileList({ files, selected, onSelect, tree = false, onContextMen
     if (n.kind === 'file') return fileRow(n.item, depth, n.name);
     const key = `${scope}/${n.path}`;
     const open = expanded.has(key);
+    const canDrag = !!onChangelistMove && changelistOf(scope) !== undefined;
     return (
       <Fragment key={key}>
         <li data-group={scope}>
           <button type="button" className="sd-dir" aria-expanded={open} onClick={() => toggle(key)} title={n.path}
             onContextMenu={menu({ kind: 'dir', path: n.path, group: scope })}
+            draggable={canDrag} onDragStart={canDrag ? dragStart(() => filesIn(n)) : undefined} onDragEnd={canDrag ? dragEnd : undefined}
             style={{ paddingLeft: depth * INDENT_PX + 6 }}>
             <Chevron open={open} />
             <span className="sd-dir-name">{n.name}</span>
@@ -230,7 +238,7 @@ export function FileList({ files, selected, onSelect, tree = false, onContextMen
   // Group headers only once something is outside the plain "changes" group.
   const grouped = files.some((f) => f.section || f.changelist);
   const changelists = [...new Set(files.map(groupOf).filter((g) => g.startsWith(CHANGELIST)))].sort((a, b) => a.localeCompare(b));
-  const order = ['changes', ...changelists, 'unversioned', 'missing', 'ignored'];
+  const order = ['changes', ...changelists, 'unversioned', 'missing', 'excluded', 'ignored'];
   const title = (g: string) => (g.startsWith(CHANGELIST) ? g.slice(CHANGELIST.length) : L.sections[g as keyof Labels['sections']]);
   return (
     <ul className="sd-files" role="listbox" aria-label="Changed files" aria-multiselectable="true" onKeyDown={keyDown} {...drop}>

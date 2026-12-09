@@ -1,4 +1,4 @@
-import { contextLines, gaps as computeGaps, type DiffLine, type FileDiff, type Gap } from '@snapdiff/core';
+import { contextLines, gaps as computeGaps, splitLines, type DiffLine, type FileDiff, type Gap } from '@snapdiff/core';
 
 export type ViewMode = 'split' | 'unified';
 
@@ -43,12 +43,13 @@ export function buildRows(diff: FileDiff, mode: ViewMode, oldText?: string, reve
   const emit = (lines: DiffLine[]): Row[] =>
     mode === 'unified' ? lines.map((line) => ({ kind: 'unified' as const, line })) : pairSplit(lines);
   const gapBefore = new Map<number, Gap>(oldText !== undefined ? computeGaps(diff).map((g) => [g.beforeHunk, g]) : []);
+  const oldLines = gapBefore.size ? splitLines(oldText!) : []; // once, not per gap: a big file has hundreds
   const last = diff.hunks.length;
   const rows: Row[] = [];
 
   for (let i = 0; i <= last; i++) {
     const g = gapBefore.get(i);
-    if (g && oldText !== undefined) {
+    if (g) {
       const total = g.oldTo - g.oldFrom + 1;
       const r = reveal[i] ?? { top: 0, bottom: 0 };
       const canDown = i !== 0; // lines right below the previous hunk
@@ -56,9 +57,9 @@ export function buildRows(diff: FileDiff, mode: ViewMode, oldText?: string, reve
       const top = canDown ? Math.min(r.top, total) : 0;
       const bottom = canUp ? Math.min(r.bottom, total - top) : 0;
       const hidden = total - top - bottom;
-      rows.push(...emit(contextLines(oldText, g.oldFrom, g.oldFrom + top - 1, g.newFrom)));
+      rows.push(...emit(contextLines(oldLines, g.oldFrom, g.oldFrom + top - 1, g.newFrom)));
       if (hidden > 0) rows.push({ kind: 'expand', gapKey: i, hidden, canDown, canUp });
-      rows.push(...emit(contextLines(oldText, g.oldTo - bottom + 1, g.oldTo, g.newFrom + total - bottom)));
+      rows.push(...emit(contextLines(oldLines, g.oldTo - bottom + 1, g.oldTo, g.newFrom + total - bottom)));
     }
     if (i < last) {
       rows.push({ kind: 'hunk', index: i, header: hunkHeader(diff.hunks[i]) });

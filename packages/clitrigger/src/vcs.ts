@@ -12,7 +12,8 @@ import type { FileChange, FileContents } from './sessions.js';
 const exec = promisify(execFile);
 
 export type VcsMode = 'git' | 'svn';
-export type Section = 'unversioned' | 'missing' | 'ignored';
+/** excluded: a versioned change matching SnapDiff's own ignore patterns (still listed and diffable, apart). */
+export type Section = 'unversioned' | 'missing' | 'ignored' | 'excluded';
 
 export interface VcsFile extends FileChange {
   section?: Section;
@@ -87,8 +88,9 @@ export function coalesce<T>(key: string, run: () => Promise<T>): Promise<T> {
 
 /**
  * `svn status` on a big working copy takes seconds and file changes arrive faster than that: never run two at once.
- * `hidePatterns` (SnapDiff's own ignore setting, gitignore syntax) move matching *unversioned* files to the
- * ignored section; versioned changes always stay visible, so nothing that would be committed is hidden.
+ * `hidePatterns` (SnapDiff's own ignore setting, gitignore syntax) move matching unversioned files to the
+ * ignored section, and matching versioned changes to the excluded one: set apart, but never hidden,
+ * since they would still be committed.
  */
 export function listVcs(mode: VcsMode, workDir: string, base: string | undefined, ignored: boolean, hidePatterns: string[] = []): Promise<VcsList> {
   return coalesce(`${recentKey(mode, workDir, base)}\0${ignored}\0${hidePatterns.join('\n')}`, async () => {
@@ -97,11 +99,15 @@ export function listVcs(mode: VcsMode, workDir: string, base: string | undefined
     const list = {
       ...raw,
       files: raw.files
-        .map((f) => (f.section === 'unversioned' && hide.ignores(f.path) ? { ...f, section: 'ignored' as const } : f))
+        .map((f): VcsFile => {
+          if (f.section === 'ignored' || !hide.ignores(f.path)) return f;
+          return { ...f, section: f.section === 'unversioned' ? 'ignored' : 'excluded' };
+        })
         .filter((f) => ignored || f.section !== 'ignored'),
     };
-    const changes = list.files.filter((f) => !f.section || f.section === 'missing');
-    const extra = list.files.filter((f) => f.section === 'unversioned' || f.section === 'ignored');
+    const isExtra = (f: VcsFile) => f.section === 'unversioned' || f.section === 'ignored';
+    const changes = list.files.filter((f) => !isExtra(f));
+    const extra = list.files.filter(isExtra);
     const files = [...changes, ...extra.slice(0, MAX_EXTRA_FILES)].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
     const result = { ...list, files, truncated: extra.length > MAX_EXTRA_FILES };
     recent.set(recentKey(mode, workDir, base), result);
@@ -184,14 +190,19 @@ async function svnList(workDir: string, base: string | undefined, ignored: boole
     .map((m) => ({ path: svnPath(m[1]), item: attr(m[2], 'item') ?? '', rev: attr(m[2], 'revision') }))
     .filter((s) => s.path !== '.');
   // A path with entries below it is a folder (svn status lists added / deleted folders and their files).
-  const isParent = (p: string) => status.some((s) => s.path.startsWith(`${p}/`));
-  const isDir = (p: string) => fsp.stat(path.join(workDir, p)).then((st) => st.isDirectory(), () => false);
+  // Sets, not a scan per entry: 10,000 entries took 3 s (O(n²)) and one stat at a time took seconds more.
+  const parents = new Set<string>();
+  for (const { path: p } of status) for (let i = p.indexOf('/'); i > 0; i = p.indexOf('/', i + 1)) parents.add(p.slice(0, i));
+  const isParent = (p: string) => parents.has(p);
+  const dirList = await Promise.all(status.map((s) => fsp.stat(path.join(workDir, s.path)).then((st) => st.isDirectory() && s.path, () => false)));
+  const dirs = new Set(dirList.filter((p): p is string => !!p));
+  const isDir = (p: string) => dirs.has(p);
 
   const files = new Map<string, VcsFile>();
   if (rev === 'BASE') {
     for (const s of status) {
       const letter = s.item === 'added' ? 'A' : s.item === 'deleted' ? 'D' : ['modified', 'replaced', 'merged', 'conflicted'].includes(s.item) ? 'M' : null;
-      if (letter && !isParent(s.path) && !(await isDir(s.path))) files.set(s.path, entry(s.path, letter, undefined, s.rev));
+      if (letter && !isParent(s.path) && !isDir(s.path)) files.set(s.path, entry(s.path, letter, undefined, s.rev));
     }
   } else {
     for (const m of summaryXml.matchAll(/<path([^>]*)>([^<]*)<\/path>/g)) {
@@ -206,7 +217,7 @@ async function svnList(workDir: string, base: string | undefined, ignored: boole
       files.set(s.path, entry(s.path, 'D', 'missing', s.rev));
     } else if (s.item === 'unversioned') {
       // svn status reports an unversioned folder as one entry; list what is inside it, unless SnapDiff hides the folder.
-      const dir = await isDir(s.path);
+      const dir = isDir(s.path);
       if (dir && hide.ignores(`${s.path}/`)) {
         files.set(`${s.path}/`, entry(`${s.path}/`, 'A', 'ignored'));
         continue;
@@ -214,7 +225,7 @@ async function svnList(workDir: string, base: string | undefined, ignored: boole
       const inside = dir ? await filesUnder(workDir, s.path) : [s.path];
       for (const p of inside) files.set(p, entry(p, 'A', 'unversioned'));
     } else if (s.item === 'ignored') {
-      const p = (await isDir(s.path)) ? `${s.path}/` : s.path;
+      const p = isDir(s.path) ? `${s.path}/` : s.path;
       files.set(p, entry(p, 'A', 'ignored'));
     }
   }
@@ -237,6 +248,9 @@ const CHANGELIST_BATCH = 100;
  * a name outside it fails with "not found". A --targets file has the same limit.
  */
 export async function svnSetChangelist(workDir: string, paths: string[], changelist: string | null): Promise<void> {
+  // Paths come from the client: keep svn inside the session folder.
+  const outside = paths.find((p) => path.isAbsolute(p) || /^[a-z]:/i.test(p) || p.split(/[\\/]/).includes('..'));
+  if (outside !== undefined) throw new Error(`Invalid path: ${outside}`);
   for (let i = 0; i < paths.length; i += CHANGELIST_BATCH) {
     // './' keeps a leading '-' from reading as an option; the trailing '@' keeps an '@' in the name from reading as a peg revision.
     const targets = paths.slice(i, i + CHANGELIST_BATCH).map((p) => `./${p}@`);

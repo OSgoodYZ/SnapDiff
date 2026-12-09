@@ -17,6 +17,8 @@ export interface DiffViewProps {
 }
 
 const SIGN = { context: ' ', add: '+', del: '-' } as const;
+/** Rows rendered at first and per "show more" click: a 20,000-row table freezes the page while it lays out. */
+const ROW_STEP = 2000;
 
 function Code({ line }: { line: DiffLine }) {
   return (
@@ -42,13 +44,15 @@ function lineLabel(line: DiffLine): string | undefined {
 export function DiffView({ diff, oldText, mode = 'split', wrap = true, expandStep = 20, onShowTruncated, labels }: DiffViewProps) {
   const L = { ...defaultLabels, ...labels };
   const [reveal, setReveal] = useState<Reveal>({});
-  useEffect(() => setReveal({}), [diff]);
+  const [shown, setShown] = useState(ROW_STEP);
+  useEffect(() => { setReveal({}); setShown(ROW_STEP); }, [diff]);
   const rows = useMemo(() => buildRows(diff, mode, oldText, reveal), [diff, mode, oldText, reveal]);
 
   if (diff.truncated) {
     return (
       <div className="sd-message">
-        {L.truncated} (+{diff.additions} −{diff.deletions})
+        {L.truncated}
+        {diff.additions + diff.deletions > 0 && ` (+${diff.additions} −${diff.deletions})` /* 0: the diff timed out, counts unknown */}
         {onShowTruncated && <button type="button" className="sd-button" onClick={onShowTruncated}>{L.showAnyway}</button>}
       </div>
     );
@@ -123,7 +127,16 @@ export function DiffView({ diff, oldText, mode = 'split', wrap = true, expandSte
           ? <><col className="sd-col-num" /><col /><col className="sd-col-num" /><col /></>
           : <><col className="sd-col-num" /><col className="sd-col-num" /><col /></>}
       </colgroup>
-      <tbody>{rows.map(renderRow)}</tbody>
+      <tbody>
+        {rows.slice(0, shown).map(renderRow)}
+        {rows.length > shown && (
+          <tr className="sd-expand">
+            <td colSpan={cols}>
+              <button type="button" className="sd-button" onClick={() => setShown((n) => n + ROW_STEP)}>{L.moreRows(rows.length - shown)}</button>
+            </td>
+          </tr>
+        )}
+      </tbody>
     </table>
   );
 }

@@ -10,6 +10,8 @@ export default defineConfig({
     alias: [
       { find: /^@snapdiff\/core\/node$/, replacement: src('core/src/node/index.ts') },
       { find: /^@snapdiff\/core$/, replacement: src('core/src/index.ts') },
+      { find: /^@snapdiff\/react\/styles\.css/, replacement: src('react/src/styles.css') },
+      { find: /^@snapdiff\/react$/, replacement: src('react/src/index.ts') },
     ],
   },
   test: {

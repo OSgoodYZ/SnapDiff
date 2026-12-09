@@ -25,13 +25,39 @@ export interface FileContents {
 
 /** Above this many changed files, +/- counts are skipped (each needs a read + diff). */
 const MAX_COUNTED_FILES = 300;
+/** ponytail: the count cache is simply emptied at this size; an LRU if long sessions keep missing it. */
+const MAX_CACHED_COUNTS = 10_000;
 
 export class SessionDiffs {
   private store: Store | null = null;
   private storeDir = '';
   private pending = new Map<string, Promise<void>>();
+  /** +/- counts by "old hash:new hash" (null: the diff timed out): a refresh re-diffs only files whose content changed. */
+  private counts = new Map<string, { additions: number; deletions: number } | null>();
 
-  constructor(private dataDir: string, private resolveStoreDir: () => string, private scanOptions: (projectId?: string) => ScanOptions) {}
+  /**
+   * Projects whose Diff panel compares with git / svn: their sessions skip the start snapshot (on a big
+   * working copy it took seconds and kept gigabytes). Snapshot mode there takes the baseline when opened.
+   */
+  private vcsProjects: Set<string>;
+
+  constructor(private dataDir: string, private resolveStoreDir: () => string, private scanOptions: (projectId?: string) => ScanOptions) {
+    try { this.vcsProjects = new Set(JSON.parse(fs.readFileSync(this.vcsProjectsPath(), 'utf8'))); } catch { this.vcsProjects = new Set(); }
+  }
+
+  private vcsProjectsPath(): string {
+    return path.join(this.dataDir, 'vcs-projects.json');
+  }
+
+  /** The mode a project's panel shows (the panel reports it). */
+  async setSource(projectId: string, source: 'snapshot' | 'git' | 'svn'): Promise<void> {
+    const vcs = source !== 'snapshot';
+    if (vcs === this.vcsProjects.has(projectId)) return;
+    if (vcs) this.vcsProjects.add(projectId);
+    else this.vcsProjects.delete(projectId);
+    await fsp.mkdir(this.dataDir, { recursive: true });
+    await fsp.writeFile(this.vcsProjectsPath(), JSON.stringify([...this.vcsProjects]));
+  }
 
   private getStore(): Store {
     const dir = this.resolveStoreDir() || path.join(this.dataDir, 'store');
@@ -65,6 +91,10 @@ export class SessionDiffs {
    * snapshot once per session; a restart or resume keeps the original base.
    */
   onSessionStart(sessionId: string, projectId: string, workDir: string): Promise<void> {
+    return this.vcsProjects.has(projectId) ? Promise.resolve() : this.takeBaseline(sessionId, projectId, workDir);
+  }
+
+  private takeBaseline(sessionId: string, projectId: string, workDir: string): Promise<void> {
     const inFlight = this.pending.get(sessionId);
     if (inFlight) return inFlight;
     if (fs.existsSync(this.statePath(sessionId))) return Promise.resolve();
@@ -77,11 +107,11 @@ export class SessionDiffs {
     return run.catch(() => {});
   }
 
-  /** Baseline for sessions that started before the extension was installed. */
+  /** Baseline for sessions that started before the extension was installed, or skipped it (git / svn projects). */
   async ensureState(sessionId: string, projectId: string, workDir: string): Promise<SessionState> {
     const existing = await this.getState(sessionId);
     if (existing) return existing;
-    this.onSessionStart(sessionId, projectId, workDir);
+    this.takeBaseline(sessionId, projectId, workDir);
     await this.pending.get(sessionId);
     const state = await this.getState(sessionId);
     if (!state) throw new Error('could not take a baseline snapshot');
@@ -124,10 +154,16 @@ export class SessionDiffs {
     if (files.length <= MAX_COUNTED_FILES) {
       await Promise.all(files.map(async (f) => {
         if (f.binary || f.tooLarge) return;
-        const c = await this.contents(state, f, fromM);
-        const d = diffText(c.oldText, c.newText, { wordDiff: false });
-        f.additions = d.additions;
-        f.deletions = d.deletions;
+        const key = `${fromM.files[f.path]?.hash ?? ''}:${now.files[f.path]?.hash ?? ''}`;
+        let n = this.counts.get(key);
+        if (n === undefined) {
+          const c = await this.contents(state, f, fromM);
+          const d = diffText(c.oldText, c.newText, { wordDiff: false });
+          n = d.truncated && !d.additions && !d.deletions ? null : { additions: d.additions, deletions: d.deletions };
+          if (this.counts.size >= MAX_CACHED_COUNTS) this.counts.clear();
+          this.counts.set(key, n);
+        }
+        if (n) { f.additions = n.additions; f.deletions = n.deletions; }
       }));
     }
     return { files, truncated: now.truncated };

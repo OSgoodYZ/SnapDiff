@@ -85,6 +85,14 @@ export function activate(ctx: ExtensionContext): void {
     res.json({ ok: true });
   }));
 
+  /** Body { source }: the mode the panel shows for this session's project; git / svn projects skip the start snapshot. */
+  ctx.router.post('/sessions/:id/source', handle(async (req, res) => {
+    const source = (req.body ?? {}).source;
+    if (source !== 'snapshot' && source !== 'git' && source !== 'svn') throw new Error('Expected { source: "snapshot" | "git" | "svn" }');
+    await diffs.setSource(sessionOf(req.params.id).projectId, source);
+    res.json({ ok: true });
+  }));
+
   ctx.router.get('/sessions/:id/patch', handle(async (req, res) => {
     const { projectId, state } = await resolve(req.params.id);
     res.json({ patch: await diffs.patch(state, projectId, fromParam(req)) });

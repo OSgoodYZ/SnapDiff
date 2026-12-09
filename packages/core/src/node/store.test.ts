@@ -72,9 +72,11 @@ describe('ignore rules', () => {
     write('src/.gitignore', 'secret.ts\n');
     write('src/secret.ts', 'x');
     write('secret.ts', 'x'); // nested rule must not apply at the root
+    for (const p of ['Library/a.asset', 'Temp/t', 'Logs/l', 'UserSettings/u', 'obj/Debug/a.dll', '.vs/v', 'src/.idea/i']) write(p, 'x');
+    write('src/Library/keep.ts', 'x'); // Unity's folders are ignored only at the root
 
     const snap = await store.snapshot(root);
-    expect(Object.keys(snap.files).sort()).toEqual(['.gitignore', 'secret.ts', 'src/.gitignore', 'src/app.ts']);
+    expect(Object.keys(snap.files).sort()).toEqual(['.gitignore', 'secret.ts', 'src/.gitignore', 'src/Library/keep.ts', 'src/app.ts']);
   });
 
   test('extra patterns and disabling defaults', async () => {
@@ -135,6 +137,19 @@ describe('storage', () => {
     const third = await store.scan(root);
     expect(third.hashed).toBe(1);
     expect(third.cached).toBe(1);
+  });
+
+  test('the stat cache file is rewritten only when the scan changed it', async () => {
+    write('a.txt', '1');
+    await store.scan(root);
+    const [index] = listAll(path.join(store.dir, 'index')).map((n) => path.join(store.dir, 'index', n));
+    const old = new Date(2000, 0, 1);
+    fs.utimesSync(index, old, old);
+    await store.scan(root); // nothing changed: megabytes for a big tree are not rewritten
+    expect(fs.statSync(index).mtimeMs).toBe(old.getTime());
+    write('a.txt', 'changed');
+    await store.scan(root);
+    expect(fs.statSync(index).mtimeMs).toBeGreaterThan(old.getTime());
   });
 
   test('snapshot after a scan-only pass still stores cache-hit content', async () => {

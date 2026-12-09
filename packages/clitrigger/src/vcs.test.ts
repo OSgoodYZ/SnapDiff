@@ -77,17 +77,19 @@ describe('git mode', () => {
     expect(await vcsFileContents('git', repo, undefined, 'sub/b.txt', MAX)).toBeNull();
   });
 
-  test('hide patterns move matching untracked files to ignored; tracked changes stay listed', async () => {
+  test('hide patterns move matching untracked files to ignored, and tracked changes to excluded (still listed)', async () => {
     write(repo, 'a.txt', 'a2\n');
     write(repo, 'Library/cache.bin', 'c\n');
     write(repo, 'new.txt', 'n\n');
     const hide = ['/Library/', '/a.txt'];
 
     expect(summary((await listVcs('git', repo, undefined, true, hide)).files)).toEqual([
-      'A Library/cache.bin (ignored)', 'M a.txt', 'A new.txt (unversioned)',
+      'A Library/cache.bin (ignored)', 'M a.txt (excluded)', 'A new.txt (unversioned)',
     ]);
-    expect(summary((await listVcs('git', repo, undefined, false, hide)).files)).toEqual(['M a.txt', 'A new.txt (unversioned)']);
+    expect(summary((await listVcs('git', repo, undefined, false, hide)).files)).toEqual(['M a.txt (excluded)', 'A new.txt (unversioned)']);
     expect(await vcsFileContents('git', repo, undefined, 'Library/cache.bin', MAX, hide)).toBeNull();
+    // An excluded change can still be opened.
+    expect(await vcsFileContents('git', repo, undefined, 'a.txt', MAX, hide)).toMatchObject({ newText: 'a2\n' });
   });
 
   test('a binary file on disk is reported as binary without text', async () => {
@@ -165,6 +167,10 @@ describe.skipIf(!hasSvn)('svn mode', () => {
     await svnSetChangelist(wc, ['icon@2x.txt'], null);
     expect(await lists()).toEqual(['a.txt [작업]', 'icon@2x.txt []', '한글.txt [other]']);
     await expect(svnSetChangelist(wc, ['no-such.txt'], 'other')).rejects.toThrow(/not found|don't exist/);
+    // Only paths inside the session folder: no climbing out, no absolute paths.
+    for (const bad of ['../a.txt', 'sub/../../a.txt', 'sub\\..\\..\\a.txt', path.join(wc, 'a.txt'), '/etc/x', '\\\\server\\share\\x']) {
+      await expect(svnSetChangelist(wc, [bad], 'other')).rejects.toThrow(/Invalid path/);
+    }
   });
 
   test('a hidden unversioned folder is one ignored entry, not listed file by file', async () => {
@@ -174,8 +180,8 @@ describe.skipIf(!hasSvn)('svn mode', () => {
     write(wc, 'a.txt', 'a2\n');
     const hide = ['/Temp/', 'a.txt'];
 
-    expect(summary((await listVcs('svn', wc, undefined, true, hide)).files)).toEqual(['A Temp/ (ignored)', 'M a.txt', 'A new.txt (unversioned)']);
-    expect(summary((await listVcs('svn', wc, undefined, false, hide)).files)).toEqual(['M a.txt', 'A new.txt (unversioned)']);
+    expect(summary((await listVcs('svn', wc, undefined, true, hide)).files)).toEqual(['A Temp/ (ignored)', 'M a.txt (excluded)', 'A new.txt (unversioned)']);
+    expect(summary((await listVcs('svn', wc, undefined, false, hide)).files)).toEqual(['M a.txt (excluded)', 'A new.txt (unversioned)']);
   });
 
   test('a revision number compares with that revision, including committed changes', async () => {

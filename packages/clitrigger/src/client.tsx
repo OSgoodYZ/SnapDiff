@@ -25,8 +25,27 @@ function loadPrefs(projectId: string): Prefs {
 
 /** Below this panel width the file list stacks on top and the view defaults to unified. */
 const WIDE_PX = 900;
+/** Panel zoom (Ctrl+wheel over the panel), shared by every project. */
+const ZOOM_KEY = 'snapdiff:zoom';
+const zoomStep = (z: number, dir: 'in' | 'out') => Math.min(3, Math.max(0.5, Math.round((z + (dir === 'in' ? 0.1 : -0.1)) * 10) / 10));
 /** Pause before re-listing for changes seen during a load, so a busy folder isn't listed back to back. */
 const LIVE_REFRESH_GAP_MS = 2000;
+
+// What the panel last showed, kept for the page's lifetime: reopening it (or switching back to a mode)
+// shows that at once while the fresh list loads behind it — svn status on a big working copy takes seconds.
+// ponytail: plain most-recent caps; a list can hold thousands of files and a file 2×maxFileBytes of text.
+/** Last list per `${sessionId}?${query}`, with the file selected in it. */
+const lists = new Map<string, ChangesResponse & { selected?: string }>();
+/** Last contents per `${sessionId}?${query}#${path}`. */
+const loadedFiles = new Map<string, FileContents>();
+/** Which kinds of working copy each session's folder is (the list waits for it). */
+const vcsKinds = new Map<string, Record<'git' | 'svn', boolean>>();
+/** Map.set that keeps only the `max` most recent keys. */
+function remember<V>(map: Map<string, V>, key: string, value: V, max: number): void {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > max) map.delete(map.keys().next().value as string);
+}
 
 const TEXT = {
   en: {
@@ -39,7 +58,6 @@ const TEXT = {
     excludeFile: (n: number) => (n === 1 ? 'Exclude this file' : `Exclude ${n} selected files`),
     excludeFolder: (ds: string[]) => (ds.length === 1 ? `Exclude folder ${ds[0]}/` : `Exclude ${ds.length} folders`),
     excludeExt: (es: string[]) => (es.length <= 3 ? `Exclude ${es.map((e) => `*.${e}`).join(', ')}` : `Exclude ${es.length} extensions`),
-    versionedNote: 'Versioned changes are always shown',
     excluded: (ps: string[]) => `Excluded ${ps.length === 1 ? ps[0] : `${ps.length} patterns`} (undo: Settings → Extensions)`,
   },
   ko: {
@@ -52,7 +70,6 @@ const TEXT = {
     excludeFile: (n: number) => (n === 1 ? '이 파일 제외' : `선택한 파일 ${n}개 제외`),
     excludeFolder: (ds: string[]) => (ds.length === 1 ? `폴더 제외: ${ds[0]}/` : `폴더 ${ds.length}개 제외`),
     excludeExt: (es: string[]) => (es.length <= 3 ? `확장자 제외: ${es.map((e) => `*.${e}`).join(', ')}` : `확장자 ${es.length}개 제외`),
-    versionedNote: '버전 관리되는 변경은 항상 표시됩니다',
     excluded: (ps: string[]) => `${ps.length === 1 ? ps[0] : `패턴 ${ps.length}개`} 제외함 (해제: 설정 → 확장)`,
   },
 };
@@ -62,9 +79,9 @@ const viewLabels: Record<'en' | 'ko', Partial<Labels>> = {
   ko: {
     split: '분할', unified: '통합', wrap: '줄바꿈', noChanges: '변경 없음', eolOnly: '줄 끝 문자만 바뀜',
     truncated: '변경이 너무 많아 숨겼습니다.', showAnyway: '그래도 보기', noFiles: '바뀐 파일 없음',
-    expandDown: '아래로 펼치기', expandUp: '위로 펼치기', expandAll: (n) => `${n}줄 모두 펼치기`,
+    expandDown: '아래로 펼치기', expandUp: '위로 펼치기', expandAll: (n) => `${n}줄 모두 펼치기`, moreRows: (n) => `${n}줄 더 보기`,
     fileCount: (n) => `${n}개 파일`,
-    sections: { changes: '변경', unversioned: '버전 관리되지 않는 파일', missing: '로컬에서 삭제된 파일', ignored: '무시된 파일' },
+    sections: { changes: '변경', unversioned: '버전 관리되지 않는 파일', missing: '로컬에서 삭제된 파일', excluded: '제외된 변경', ignored: '무시된 파일' },
   },
 };
 
@@ -116,9 +133,7 @@ const HOST_CSS = `
   background: var(--color-bg-card); border: 1px solid var(--color-border); box-shadow: 0 8px 24px rgba(0,0,0,.25); }
 .sdx-menu-item { display: block; width: 100%; padding: 5px 10px; border: 0; border-radius: 5px; background: transparent; color: inherit;
   font: inherit; text-align: left; cursor: pointer; white-space: nowrap; }
-.sdx-menu-item:hover:not(:disabled) { background: var(--color-bg-hover); }
-.sdx-menu-item:disabled { color: var(--color-text-muted); cursor: default; }
-.sdx-menu-note { padding: 4px 10px 2px; font-size: 11px; color: var(--color-text-muted); }
+.sdx-menu-item:hover { background: var(--color-bg-hover); }
 `;
 
 let cssInjected = false;
@@ -171,13 +186,13 @@ function BaseInput({ value, placeholder, label, onCommit }: { value: string; pla
   );
 }
 
-interface MenuItem { label: string; onSelect?: () => void } // no onSelect: shown disabled
+interface MenuItem { label: string; onSelect: () => void }
 
 /**
  * Right-click menu. Rendered into document.body (panel ancestors clip and transform), clamped to the
  * viewport, closed by an outside click, Escape, scroll, resize or the window losing focus.
  */
-function ContextMenu({ x, y, items, note, onClose }: { x: number; y: number; items: MenuItem[]; note?: string; onClose: () => void }) {
+function ContextMenu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[]; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y });
   useLayoutEffect(() => {
@@ -209,10 +224,9 @@ function ContextMenu({ x, y, items, note, onClose }: { x: number; y: number; ite
   return createPortal(
     <div ref={ref} className="sdx-menu z-tooltip" role="menu" style={{ left: pos.left, top: pos.top }} onContextMenu={(e) => e.preventDefault()}>
       {items.map((it) => (
-        <button key={it.label} type="button" role="menuitem" className="sdx-menu-item" disabled={!it.onSelect}
-          onClick={() => { onClose(); it.onSelect?.(); }}>{it.label}</button>
+        <button key={it.label} type="button" role="menuitem" className="sdx-menu-item"
+          onClick={() => { onClose(); it.onSelect(); }}>{it.label}</button>
       ))}
-      {note && <div className="sdx-menu-note">{note}</div>}
     </div>,
     document.body,
   );
@@ -262,7 +276,7 @@ function SnapDiffPanel(props: SessionPanelProps) {
   const [wrap, setWrap] = useState(true);
   const [copied, setCopied] = useState(false);
   const [prefs, setPrefs] = useState<Prefs>(() => loadPrefs(projectId));
-  const [vcs, setVcs] = useState<Record<'git' | 'svn', boolean> | null>(null);
+  const [vcs, setVcs] = useState<Record<'git' | 'svn', boolean> | null>(() => vcsKinds.get(sessionId) ?? null);
   const [baseLabel, setBaseLabel] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; target: FileListTarget } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -286,13 +300,44 @@ function SnapDiffPanel(props: SessionPanelProps) {
 
   useEffect(() => { localStorage.setItem(prefsKey(projectId), JSON.stringify(prefs)); }, [projectId, prefs]);
 
+  // Ctrl+wheel over the panel zooms the panel only (CSS zoom on the root), not the whole page.
+  const [zoom, setZoom] = useState(() => Number(localStorage.getItem(ZOOM_KEY)) || 1);
+  useEffect(() => { localStorage.setItem(ZOOM_KEY, String(zoom)); }, [zoom]);
+  useEffect(() => {
+    const el = rootRef.current!;
+    // Browser: a DOM wheel event. React's onWheel is passive, so it couldn't stop the page zoom.
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || !e.deltaY) return;
+      e.preventDefault();
+      setZoom((z) => zoomStep(z, e.deltaY < 0 ? 'in' : 'out'));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    // Desktop app: Chromium never sends that DOM event; the host forwards the gesture as 'terminal:zoom'
+    // and zooms the page unless a [data-term-container] is hovered, so the root carries that attribute
+    // (host internals, not the extension contract).
+    const api = (window as { electronAPI?: { onTerminalZoom?: (cb: (dir: 'in' | 'out') => void) => () => void } }).electronAPI;
+    const off = api?.onTerminalZoom?.((dir) => { if (el.matches(':hover')) setZoom((z) => zoomStep(z, dir)); });
+    return () => { el.removeEventListener('wheel', onWheel); off?.(); };
+  }, []);
+
   useEffect(() => {
     let alive = true;
     fetchJson<Record<'git' | 'svn', boolean>>(`sessions/${sessionId}/vcs`)
-      .then((v) => { if (alive) setVcs(v); })
-      .catch(() => { if (alive) setVcs({ git: false, svn: false }); });
+      .then((v) => {
+        vcsKinds.set(sessionId, v);
+        if (alive) setVcs((prev) => (prev?.git === v.git && prev?.svn === v.svn ? prev : v)); // same answer: no re-list
+      })
+      .catch(() => { if (alive) setVcs((prev) => prev ?? { git: false, svn: false }); });
     return () => { alive = false; };
   }, [fetchJson, sessionId]);
+
+  // Tells the server which mode this project is viewed in: git / svn projects skip the session-start snapshot.
+  useEffect(() => {
+    if (!vcs) return; // until then the source falls back to snapshot
+    fetchJson(`sessions/${sessionId}/source`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source }),
+    }).catch(() => {}); // best effort: worst case the next session takes a snapshot it didn't need
+  }, [fetchJson, sessionId, source, vcs]);
 
   // Live refresh on file changes (host coalesces events at ~500ms). A list can take seconds (svn status
   // on a big working copy) while an open editor keeps writing files: changes seen during a load are
@@ -310,22 +355,34 @@ function SnapDiffPanel(props: SessionPanelProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, refresh]);
 
+  const shownKey = useRef<string | null>(null); // the list key on screen: restore from the cache only when it changes
   useEffect(() => {
     if (!vcs) return; // the source isn't settled until we know which working copies the folder is
     let alive = true;
     let again: ReturnType<typeof setTimeout> | undefined;
+    const key = `${sessionId}?${q}`;
+    const show = (r: ChangesResponse) => {
+      if (r.baseAt && r.captures) setPages({ baseAt: r.baseAt, captures: r.captures });
+      setBaseLabel(r.base ?? null);
+      setFiles(r.files);
+      setTruncatedScan(r.truncated);
+    };
+    const firstOf = (r: ChangesResponse) => r.files.find((f) => f.section !== 'ignored' && f.section !== 'excluded')?.path ?? null;
+    const cached = lists.get(key);
+    if (cached && shownKey.current !== key) {
+      show(cached);
+      setSelected(cached.selected ?? firstOf(cached));
+    }
+    shownKey.current = key;
     loadingRef.current = true;
     setLoading(true);
     fetchJson<ChangesResponse>(`sessions/${sessionId}/changes${q ? `?${q}` : ''}`)
       .then((r) => {
+        remember(lists, key, { ...r, selected: lists.get(key)?.selected }, 10);
         if (!alive) return;
         setError(null);
-        if (r.baseAt && r.captures) setPages({ baseAt: r.baseAt, captures: r.captures });
-        setBaseLabel(r.base ?? null);
-        setFiles(r.files);
-        setTruncatedScan(r.truncated);
-        const first = r.files.find((f) => f.section !== 'ignored')?.path ?? null;
-        setSelected((prev) => (prev && r.files.some((f) => f.path === prev) ? prev : first));
+        show(r);
+        setSelected((prev) => (prev && r.files.some((f) => f.path === prev) ? prev : firstOf(r)));
       })
       .catch((e: Error) => { if (alive) { setError(e.message); setFiles([]); } })
       .finally(() => {
@@ -343,14 +400,29 @@ function SnapDiffPanel(props: SessionPanelProps) {
   const file = files.find((f) => f.path === selected);
   const skipFile = !file || file.section === 'ignored';
 
+  // The cached list remembers the selection, so a reopen lands on the same file.
+  useEffect(() => {
+    const list = lists.get(`${sessionId}?${q}`);
+    if (list && selected && list.files.some((f) => f.path === selected)) list.selected = selected;
+  }, [sessionId, q, selected, files]);
+
   useEffect(() => {
     setFileError(null);
     if (!selected || skipFile) { setContents(null); return; }
     let alive = true;
+    const key = `${sessionId}?${q}#${selected}`;
+    const cached = loadedFiles.get(key);
+    if (cached) setContents(cached); // shown at once, replaced below if the file changed
     const params = new URLSearchParams(q);
     params.set('path', selected);
     fetchJson<FileContents>(`sessions/${sessionId}/file?${params}`)
-      .then((c) => { if (alive) setContents(c); })
+      .then((c) => {
+        const same = cached && cached.status === c.status && cached.binary === c.binary && cached.tooLarge === c.tooLarge
+          && cached.oldText === c.oldText && cached.newText === c.newText;
+        remember(loadedFiles, key, same ? cached : c, 20);
+        // Unchanged: keep the same object, so the diff isn't recomputed on every live refresh.
+        if (alive) setContents(same ? cached : c);
+      })
       .catch((e: Error) => { if (alive) { setContents(null); setFileError(e.message); } });
     return () => { alive = false; };
   }, [fetchJson, sessionId, selected, skipFile, q, nonce]);
@@ -412,24 +484,20 @@ function SnapDiffPanel(props: SessionPanelProps) {
   };
 
   // Snapshot mode hides any path; git / svn modes hide only unversioned files (versioned changes stay listed).
-  const menuOf = (t: FileListTarget): { items: MenuItem[]; note?: string } | null => {
-    if (t.group === 'ignored') return null;
-    if (t.kind === 'dir') {
-      const allowed = source === 'snapshot' || t.group === 'unversioned';
-      const patterns = [`/${literal(t.path)}/`];
-      return { items: [{ label: T.excludeFolder([t.path]), onSelect: allowed ? () => void exclude(patterns) : undefined }], note: allowed ? undefined : T.versionedNote };
-    }
-    const all = (t.items ?? []).filter((f) => f.section !== 'ignored');
-    const usable = source === 'snapshot' ? all : all.filter((f) => f.section === 'unversioned');
-    const paths = (usable.length ? usable : all).map((f) => f.path);
-    const on = (patterns: string[]) => (usable.length ? () => void exclude(patterns) : undefined);
+  // Snapshot mode hides what matches; git / svn modes hide unversioned files and set versioned changes apart ("excluded").
+  const menuOf = (t: FileListTarget): { items: MenuItem[] } | null => {
+    if (t.group === 'ignored' || t.group === 'excluded') return null; // already out of the way
+    const on = (patterns: string[]) => () => void exclude(patterns);
+    if (t.kind === 'dir') return { items: [{ label: T.excludeFolder([t.path]), onSelect: on([`/${literal(t.path)}/`]) }] };
+    const paths = (t.items ?? []).filter((f) => f.section !== 'ignored' && f.section !== 'excluded').map((f) => f.path);
+    if (!paths.length) return null;
     const unique = (list: string[]) => [...new Set(list.filter(Boolean))];
     const dirs = unique(paths.map((p) => p.slice(0, Math.max(0, p.lastIndexOf('/')))));
     const exts = unique(paths.map((p) => { const name = p.slice(p.lastIndexOf('/') + 1); const dot = name.lastIndexOf('.'); return dot > 0 ? name.slice(dot + 1) : ''; }));
     const items: MenuItem[] = [{ label: T.excludeFile(paths.length), onSelect: on(paths.map((p) => `/${literal(p)}`)) }];
     if (dirs.length) items.push({ label: T.excludeFolder(dirs), onSelect: on(dirs.map((d) => `/${literal(d)}/`)) });
     if (exts.length) items.push({ label: T.excludeExt(exts), onSelect: on(exts.map((e) => `*.${literal(e)}`)) });
-    return { items, note: usable.length < all.length ? T.versionedNote : undefined };
+    return { items };
   };
   const openMenu = menu && menuOf(menu.target);
 
@@ -447,7 +515,7 @@ function SnapDiffPanel(props: SessionPanelProps) {
   else view = <DiffView diff={diff} oldText={loaded.oldText} mode={mode} wrap={wrap} labels={viewLabels[lang]} />;
 
   return (
-    <div ref={rootRef} className="sd-root sdx">
+    <div ref={rootRef} className="sd-root sdx" data-term-container style={{ zoom }}>
       <div className="sdx-bar">
         <span className="sdx-title">{T.title}</span>
         <span className="sdx-meta">
@@ -506,7 +574,7 @@ function SnapDiffPanel(props: SessionPanelProps) {
               onChangelistMove={source === 'svn' ? moveToChangelist : undefined} />
           </div>
         )}
-        {menu && openMenu && <ContextMenu x={menu.x} y={menu.y} items={openMenu.items} note={openMenu.note} onClose={closeMenu} />}
+        {menu && openMenu && <ContextMenu x={menu.x} y={menu.y} items={openMenu.items} onClose={closeMenu} />}
         <div className="sdx-main">
           {file && (
             <div className="sdx-bar">

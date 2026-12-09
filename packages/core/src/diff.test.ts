@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { contextLines, diffText, gaps, toUnifiedPatch } from './diff.js';
+import { contextLines, diffText, gaps, splitLines, toUnifiedPatch } from './diff.js';
 
 const lines = (n: number, prefix = 'line') => Array.from({ length: n }, (_, i) => `${prefix} ${i + 1}`).join('\n') + '\n';
 
@@ -72,6 +72,11 @@ describe('diffText', () => {
     const d = diffText(lines(30, 'a'), lines(30, 'b'), { maxChangedLines: 10 });
     expect(d).toMatchObject({ truncated: true, hunks: [], additions: 30, deletions: 30 });
   });
+
+  test('gives up past the timeout: truncated with unknown (zero) counts', () => {
+    const d = diffText(lines(3000, 'a'), lines(3000, 'b'), { timeout: 1 });
+    expect(d).toMatchObject({ truncated: true, hunks: [], additions: 0, deletions: 0 });
+  });
 });
 
 describe('word highlighting', () => {
@@ -121,6 +126,9 @@ describe('context expansion', () => {
       { type: 'context', oldNo: 2, newNo: 5, text: 'b' },
       { type: 'context', oldNo: 3, newNo: 6, text: 'c' },
     ]);
+    // Lines split once up front (BOM dropped) give the same rows.
+    const withBom = '﻿a\r\nb\r\nc\r\n';
+    expect(contextLines(splitLines(withBom), 1, 2, 5)).toEqual(contextLines(withBom, 1, 2, 5));
   });
 });
 

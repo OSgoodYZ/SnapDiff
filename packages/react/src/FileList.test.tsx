@@ -69,6 +69,17 @@ describe('FileList', () => {
     expect([...container.querySelectorAll('.sd-section .sd-dir-count')].map((h) => h.textContent)).toEqual(['1 file', '1 file', '1 file', '1 file', '1 file']);
   });
 
+  test('excluded changes are their own group near the end, show their status letter and don\'t drag', () => {
+    const files = [item('a.ts'), item('b.asset', { section: 'excluded' }), item('n.ts', { status: 'A', section: 'unversioned' }), item('x.log', { status: 'A', section: 'ignored' })];
+    const { container, getByText } = render(<FileList files={files} selected={null} onSelect={() => {}} onChangelistMove={() => {}} />);
+    expect([...container.querySelectorAll('.sd-section .sd-dir-name')].map((h) => h.textContent))
+      .toEqual(['Changes', 'Unversioned files', 'Excluded changes', 'Ignored files']);
+    fireEvent.click(getByText('Excluded changes'));
+    const row = container.querySelector('.sd-file[title="b.asset"]')!;
+    expect(row.textContent).toBe('Mb.asset');
+    expect(row.getAttribute('draggable')).toBe('false');
+  });
+
   test('right-click reports the file or folder row and its group', () => {
     const targets: unknown[] = [];
     const files = [item('a.ts'), item('lib/x/b.ts', { status: 'A', section: 'unversioned' })];
@@ -115,6 +126,21 @@ describe('FileList', () => {
     rerender(ui([item('c.ts', { changelist: 'alpha' })])); // nothing left in plain changes: its header stays as a drop target
     expect(drag('c.ts', 'Changes')).toBe(true);
     expect(moves.at(-1)).toEqual([['c.ts'], null]);
+  });
+
+  test('a folder row drags every file under it in its group', () => {
+    const files = [item('src/a.ts', { changelist: 'alpha' }), item('src/sub/b.ts', { changelist: 'alpha' }), item('src/c.ts'), item('lib/n.ts', { status: 'A', section: 'unversioned' })];
+    const moves: Array<[string[], string | null]> = [];
+    const { getByText, container } = render(<FileList files={files} selected={null} onSelect={() => {}} tree
+      onChangelistMove={(items, cl) => moves.push([items.map((f) => f.path), cl])} />);
+    const dataTransfer = { setData: () => {}, effectAllowed: '', dropEffect: '' };
+    fireEvent.click(getByText('alpha')); // "Changes" stays collapsed: the only "src" row is alpha's
+    fireEvent.click(getByText('Unversioned files'));
+    fireEvent.dragStart(getByText('src'), { dataTransfer });
+    expect(fireEvent.dragOver(getByText('Changes'), { dataTransfer })).toBe(false); // accepted
+    fireEvent.drop(getByText('Changes'), { dataTransfer });
+    expect(moves).toEqual([[['src/sub/b.ts', 'src/a.ts'], null]]);
+    expect(container.querySelector('.sd-dir[title="lib"]')!.getAttribute('draggable')).toBe('false');
   });
 
   test('Shift selects a range in display order, Ctrl toggles; right-click on the selection reports all of it', () => {

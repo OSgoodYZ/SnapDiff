@@ -87,6 +87,19 @@ describe('DiffView', () => {
     expect(container.textContent).toContain('Only line endings changed');
     rerender(<DiffView diff={diffText(lines(5), 'x\n', { maxChangedLines: 2 })} />);
     expect(container.textContent).toContain('hidden');
+    expect(container.textContent).toContain('(+1 −5)');
+    // Timed out: counts are unknown, so none are shown.
+    rerender(<DiffView diff={diffText(lines(3000), lines(3000).replace(/line/g, 'row'), { timeout: 1 })} />);
+    expect(container.textContent).toContain('hidden');
+    expect(container.textContent).not.toContain('+0');
+  });
+
+  test('a huge diff renders 2,000 rows at first, then more on demand', () => {
+    const { container, getByRole } = render(<DiffView diff={diffText('', lines(2500))} mode="unified" />);
+    expect(container.querySelectorAll('td.sd-code')).toHaveLength(1999); // + the hunk header row
+    fireEvent.click(getByRole('button', { name: 'Show 501 more rows' }));
+    expect(container.querySelectorAll('td.sd-code')).toHaveLength(2500);
+    expect(container.querySelector('.sd-expand')).toBeNull();
   });
 });
 

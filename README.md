@@ -80,11 +80,11 @@ Add that folder by its full path with *load in place* checked; rebuild and resta
 
 The session window's **Diff** button then shows what the session changed since it started, in any project folder.
 
-- The baseline snapshot is taken right before the CLI process starts (CLITrigger waits up to 3 s for it), so the CLI's first edits are never baked into the baseline.
+- The baseline snapshot is taken right before the CLI process starts (CLITrigger waits up to 3 s for it), so the CLI's first edits are never baked into the baseline. Projects whose Diff panel was last shown in Git or SVN mode skip it (a big working copy took seconds and gigabytes); switching such a session to Snapshot mode takes its baseline at that moment.
 - 📷 captures a point in time; each capture becomes a page ("since capture #n").
 - **Snapshot | Git | SVN** (one at a time, remembered per project): Git compares the folder with `HEAD` or any ref you type (branch, tag, hash); SVN with the working copy's `BASE` (offline) or a revision number you type (`1200` / `r1200`, needs the server). Uses the `git` / `svn` command line; a mode is off when the folder isn't that kind of working copy. Captures, patch copy and +/− counts are snapshot-only.
-- File list: flat or grouped by folder (single-child folders merged; groups and folders start collapsed), with *Unversioned*, *Locally deleted* and (optionally, Git/SVN) *Ignored* sections. In SVN mode, files in an svn changelist (`svn changelist NAME FILE`, or TortoiseSVN's *Move to changelist*) get a group per changelist; drag files (or the selection) onto another changelist group to move them there, or onto *Changes* to take them off (`svn changelist` / `--remove`).
-- Shift-click selects a range of files, Ctrl-click adds or removes one; ↑/↓ move through the list, Shift+↑/↓ extend the selection. Right-click a file (or the selection) or a folder to exclude it (the files, their folders, or their extensions): the pattern is added to this project's *Ignore patterns* setting (remove it there). In Git/SVN mode the patterns hide only unversioned files — versioned changes are always shown — and a hidden unversioned folder isn't walked.
+- File list: flat or grouped by folder (single-child folders merged; groups and folders start collapsed), with *Unversioned*, *Locally deleted* and (optionally, Git/SVN) *Ignored* sections. In SVN mode, files in an svn changelist (`svn changelist NAME FILE`, or TortoiseSVN's *Move to changelist*) get a group per changelist; drag files (or the selection, or a folder) onto another changelist group to move them there, or onto *Changes* to take them off (`svn changelist` / `--remove`).
+- Shift-click selects a range of files, Ctrl-click adds or removes one; ↑/↓ move through the list, Shift+↑/↓ extend the selection. Right-click a file (or the selection) or a folder to exclude it (the files, their folders, or their extensions): the pattern is added to this project's *Ignore patterns* setting (remove it there). In Git/SVN mode the patterns hide unversioned files (a hidden unversioned folder isn't walked) and move versioned changes to a collapsed *Excluded changes* group at the bottom — they would still be committed, so they are set apart, never hidden.
 - Narrow panel: file list on top + unified view. Wide (≥ 900 px): file list on the left + split view.
 - Settings (app-wide, overridable per project): ignore patterns, max file size, default view; snapshot store folder (app-wide).
 - MCP tools inside CLITrigger: `snapdiff_changed_files`, `snapdiff_diff`, `snapdiff_capture` (by session id).
@@ -115,7 +115,7 @@ const diff = diffText(oldText, newText);              // hunks with line numbers
 ## How it works
 
 - **Snapshots**: every file's content is stored once by SHA-256 (gzip), and a snapshot is a JSON manifest of path → hash. Unchanged files are not re-hashed (size + mtime stat cache, with a racy-write window like git's).
-- **Ignores**: `.git`, `.svn`, `.hg`, `node_modules`, `dist`, `build`, … plus every `.gitignore` in the tree, plus your own patterns. Files over the size limit (default 2 MiB) are tracked by hash only.
+- **Ignores**: `.git`, `.svn`, `.hg`, `node_modules`, `dist`, `build`, `.vs`, `.idea`, `obj`, Unity's `Library`/`Temp`/`Logs`/`UserSettings` (at the root), … plus every `.gitignore` in the tree, plus your own patterns. Files over the size limit (default 2 MiB) are tracked by hash only.
 - **Diff**: line diff via [jsdiff](https://github.com/kpdecker/jsdiff); word highlights only on paired lines that are actually similar; whitespace-insensitive mode matches `git diff -w`.
 
 ## Releasing the CLITrigger extension

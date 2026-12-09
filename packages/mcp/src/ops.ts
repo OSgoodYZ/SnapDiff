@@ -114,6 +114,7 @@ export async function changedFiles(dir: string, from?: string, to?: string): Pro
     await Promise.all(files.map(async (f) => {
       if (f.binary || f.tooLarge) return;
       const d = diffText(...(await texts(a, b, f)), { wordDiff: false });
+      if (d.truncated && !d.additions && !d.deletions) return; // timed out: counts unknown
       f.additions = d.additions;
       f.deletions = d.deletions;
     }));

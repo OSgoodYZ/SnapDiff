@@ -28,7 +28,10 @@ export interface FileDiff {
   additions: number;
   deletions: number;
   eol: { old: Eol; new: Eol };
-  /** Changed lines exceeded `maxChangedLines`; hunks are empty. Re-run with a higher limit to show. */
+  /**
+   * Changed lines exceeded `maxChangedLines`, or the diff took longer than `timeout` (then additions and
+   * deletions are 0: unknown); hunks are empty. Re-run with a higher limit to show.
+   */
   truncated: boolean;
 }
 
@@ -41,6 +44,11 @@ export interface DiffOptions {
   ignoreWhitespace?: boolean;
   /** Default 20,000. */
   maxChangedLines?: number;
+  /**
+   * Give up after this many ms (the diff runs on the caller's thread; two very different 1.5 MB texts
+   * take about a minute). Default 1,000.
+   */
+  timeout?: number;
   /** Word-level highlighting of paired del/add lines. Default true. */
   wordDiff?: boolean;
   /** Minimum shared-text ratio for a del/add pair to get word highlighting. Default 0.4. */
@@ -93,8 +101,12 @@ export function diffText(oldText: string, newText: string, opts: DiffOptions = {
   // (all whitespace). Lines equal under it render as context with the new side's text.
   const patch = structuredPatch('a', 'b', a, b, '', '', {
     context: opts.context ?? 3,
+    timeout: opts.timeout ?? 1000,
     ...(opts.ignoreWhitespace ? { comparator: (l: string, r: string) => l.replace(/\s+/g, '') === r.replace(/\s+/g, '') } : {}),
   });
+  if (!patch) {
+    return { hunks: [], oldLineCount: countLines(a), newLineCount: countLines(b), additions: 0, deletions: 0, eol, truncated: true };
+  }
 
   const wordDiff = opts.wordDiff ?? true;
   const minSim = opts.wordSimilarity ?? 0.4;
@@ -171,9 +183,14 @@ export function gaps(diff: FileDiff): Gap[] {
   return out;
 }
 
-/** Context lines for old-side line numbers [oldFrom, oldTo] (1-based, inclusive). */
-export function contextLines(oldText: string, oldFrom: number, oldTo: number, newFrom: number): DiffLine[] {
-  const all = stripBom(oldText).split('\n');
+/** A text's lines as contextLines reads them; split once when asking for many ranges of a big text. */
+export function splitLines(text: string): string[] {
+  return stripBom(text).split('\n');
+}
+
+/** Context lines for old-side line numbers [oldFrom, oldTo] (1-based, inclusive). `old`: the text, or splitLines of it. */
+export function contextLines(old: string | string[], oldFrom: number, oldTo: number, newFrom: number): DiffLine[] {
+  const all = typeof old === 'string' ? splitLines(old) : old;
   const out: DiffLine[] = [];
   for (let no = oldFrom; no <= oldTo && no <= all.length; no++) {
     out.push({ type: 'context', oldNo: no, newNo: newFrom + (no - oldFrom), text: all[no - 1].replace(/\r$/, '') });

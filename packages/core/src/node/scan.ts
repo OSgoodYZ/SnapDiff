@@ -5,7 +5,11 @@ import crypto from 'node:crypto';
 import ignore, { type Ignore } from 'ignore';
 import type { FileEntry, SnapshotManifest } from '../types.js';
 
-export const DEFAULT_IGNORES = ['.git/', '.svn/', '.hg/', 'node_modules/', '.clitrigger/', 'dist/', 'build/', '.worktrees/'];
+export const DEFAULT_IGNORES = [
+  '.git/', '.svn/', '.hg/', 'node_modules/', '.clitrigger/', 'dist/', 'build/', '.worktrees/',
+  // IDE / .NET build output, and Unity's generated folders (root only: a nested "Library" may be source).
+  '.vs/', '.idea/', 'obj/', '/Library/', '/Temp/', '/Logs/', '/UserSettings/',
+];
 
 export interface ScanOptions {
   /** Extra gitignore-style patterns, relative to the root. */

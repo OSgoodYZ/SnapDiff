@@ -16,11 +16,15 @@ jobs:
     steps:
       # Pinned to commits: a moved tag can't change what runs with write access to releases.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          # No token left in .git/config for dependency code (install, tests, build) to pick up.
+          persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      # No dependency install scripts (the only one is fsevents, macOS-only).
+      - run: npm ci --ignore-scripts
       - name: Tag must match the extension version
         run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./packages/clitrigger/package.json').version")"
       - run: npm test
