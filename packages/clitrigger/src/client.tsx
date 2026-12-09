@@ -6,6 +6,7 @@ import { diffText } from '@snapdiff/core';
 import { DiffView, FileList, type FileListItem, type FileListTarget, type Labels, type ViewMode } from '@snapdiff/react';
 import baseCss from '@snapdiff/react/styles.css?inline';
 import type { SessionPanelProps } from './host-types.js';
+import { findInDiff } from './find.js';
 
 interface Capture { seq: number; id: string; at: string }
 interface Pages { baseAt: string; captures: Capture[] }
@@ -40,6 +41,16 @@ const lists = new Map<string, ChangesResponse & { selected?: string }>();
 const loadedFiles = new Map<string, FileContents>();
 /** Which kinds of working copy each session's folder is (the list waits for it). */
 const vcsKinds = new Map<string, Record<'git' | 'svn', boolean>>();
+/** Ctrl+F matches, painted with the CSS Custom Highlight API (none in jsdom); each open panel adds and removes its own ranges. */
+const findMarks = typeof Highlight === 'undefined' ? null : { all: new Highlight(), current: new Highlight() };
+if (findMarks) {
+  findMarks.current.priority = 1; // over `all`
+  CSS.highlights.set('sdx-find', findMarks.all);
+  CSS.highlights.set('sdx-find-current', findMarks.current);
+}
+/** `i` wrapped into 0..n-1, so stepping past either end goes round. */
+const wrapIndex = (i: number, n: number) => ((i % n) + n) % n;
+
 /** Map.set that keeps only the `max` most recent keys. */
 function remember<V>(map: Map<string, V>, key: string, value: V, max: number): void {
   map.delete(key);
@@ -59,6 +70,7 @@ const TEXT = {
     excludeFolder: (ds: string[]) => (ds.length === 1 ? `Exclude folder ${ds[0]}/` : `Exclude ${ds.length} folders`),
     excludeExt: (es: string[]) => (es.length <= 3 ? `Exclude ${es.map((e) => `*.${e}`).join(', ')}` : `Exclude ${es.length} extensions`),
     excluded: (ps: string[]) => `Excluded ${ps.length === 1 ? ps[0] : `${ps.length} patterns`} (undo: Settings → Extensions)`,
+    find: 'Find', findPrevious: 'Previous match (Shift+Enter)', findNext: 'Next match (Enter)',
   },
   ko: {
     title: 'Diff', files: (n: number) => `${n}개 파일`, fromStart: '시작부터', capture: '지금 상태 캡처', copyPatch: '패치 복사',
@@ -71,6 +83,7 @@ const TEXT = {
     excludeFolder: (ds: string[]) => (ds.length === 1 ? `폴더 제외: ${ds[0]}/` : `폴더 ${ds.length}개 제외`),
     excludeExt: (es: string[]) => (es.length <= 3 ? `확장자 제외: ${es.map((e) => `*.${e}`).join(', ')}` : `확장자 ${es.length}개 제외`),
     excluded: (ps: string[]) => `${ps.length === 1 ? ps[0] : `패턴 ${ps.length}개`} 제외함 (해제: 설정 → 확장)`,
+    find: '찾기', findPrevious: '이전 (Shift+Enter)', findNext: '다음 (Enter)',
   },
 };
 
@@ -119,6 +132,9 @@ const HOST_CSS = `
 .sdx-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--color-bg-card); }
 .sdx-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
 .sdx-scroll { flex: 1; overflow: auto; }
+.sdx-scroll:focus { outline: none; }
+::highlight(sdx-find) { background-color: rgba(255, 196, 0, .35); }
+::highlight(sdx-find-current) { background-color: rgb(255, 150, 0); color: #000; }
 .sdx-note { padding: 20px; text-align: center; color: var(--color-text-muted); }
 .sdx-warn { padding: 4px 10px; font-size: 11px; color: var(--sd-mod-text); border-bottom: 1px solid var(--color-border); }
 .sdx .sd-file { font-size: 12px; padding: 3px 10px; }
@@ -320,6 +336,45 @@ function SnapDiffPanel(props: SessionPanelProps) {
     return () => { el.removeEventListener('wheel', onWheel); off?.(); };
   }, []);
 
+  // Ctrl+F: find in the shown diff (the desktop app has no find of its own).
+  const [find, setFind] = useState<{ query: string; index: number } | null>(null); // null: the find bar is closed
+  const [findCount, setFindCount] = useState(0);
+  const findInput = useRef<HTMLInputElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!find || !el) return;
+    let ranges: Range[] = [];
+    const unpaint = () => ranges.forEach((r) => { findMarks?.all.delete(r); findMarks?.current.delete(r); });
+    // ponytail: searches what is rendered, like a browser: not collapsed unchanged lines or rows past "show more".
+    const paint = (scroll: boolean) => {
+      unpaint();
+      ranges = findInDiff(el, find.query);
+      setFindCount(ranges.length);
+      const current = ranges[wrapIndex(find.index, ranges.length)];
+      if (!findMarks || !current) return;
+      ranges.forEach((r) => findMarks.all.add(r));
+      findMarks.current.add(current);
+      const at = current.getBoundingClientRect(), box = el.getBoundingClientRect();
+      if (scroll && (at.top < box.top || at.bottom > box.bottom || at.left < box.left || at.right > box.right)) {
+        current.startContainer.parentElement?.scrollIntoView({ block: 'center', inline: 'nearest' });
+      }
+    };
+    paint(true);
+    const observer = new MutationObserver(() => paint(false)); // another file, a live refresh, more rows: keep the marks, don't jump
+    observer.observe(el, { childList: true, subtree: true, characterData: true });
+    return () => { observer.disconnect(); unpaint(); };
+  }, [find]);
+  const openFind = (e: React.KeyboardEvent) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'f') return;
+    e.preventDefault();
+    const picked = window.getSelection()?.toString() ?? ''; // like a browser: the selected text is the query
+    setFind((f) => (picked && !picked.includes('\n') ? { query: picked, index: 0 } : f ?? { query: '', index: 0 }));
+    setTimeout(() => findInput.current?.select()); // once the bar is rendered
+  };
+  const stepFind = (by: number) => setFind((f) => f && { ...f, index: f.index + by });
+  const closeFind = () => { setFind(null); scrollRef.current?.focus(); };
+
   useEffect(() => {
     let alive = true;
     fetchJson<Record<'git' | 'svn', boolean>>(`sessions/${sessionId}/vcs`)
@@ -515,7 +570,7 @@ function SnapDiffPanel(props: SessionPanelProps) {
   else view = <DiffView diff={diff} oldText={loaded.oldText} mode={mode} wrap={wrap} labels={viewLabels[lang]} />;
 
   return (
-    <div ref={rootRef} className="sd-root sdx" data-term-container style={{ zoom }}>
+    <div ref={rootRef} className="sd-root sdx" data-term-container style={{ zoom }} onKeyDown={openFind}>
       <div className="sdx-bar">
         <span className="sdx-title">{T.title}</span>
         <span className="sdx-meta">
@@ -586,7 +641,23 @@ function SnapDiffPanel(props: SessionPanelProps) {
               <button type="button" className="sd-button" aria-pressed={wrap} onClick={() => setWrap((w) => !w)}>{T.wrap}</button>
             </div>
           )}
-          <div className="sdx-scroll">{view}</div>
+          {find && (
+            <div className="sdx-bar">
+              <input ref={findInput} className="sdx-input" style={{ width: 180 }} value={find.query} placeholder={T.find} aria-label={T.find}
+                spellCheck={false} onChange={(e) => setFind({ query: e.target.value, index: 0 })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') stepFind(e.shiftKey ? -1 : 1);
+                  else if (e.key === 'Escape') closeFind();
+                }} />
+              <span className="sdx-meta">{find.query && (findCount ? `${wrapIndex(find.index, findCount) + 1}/${findCount}` : '0/0')}</span>
+              <span className="sdx-spacer" />
+              <button type="button" className="sd-button" title={T.findPrevious} aria-label={T.findPrevious} onClick={() => stepFind(-1)}>↑</button>
+              <button type="button" className="sd-button" title={T.findNext} aria-label={T.findNext} onClick={() => stepFind(1)}>↓</button>
+              <IconButton d={ICON.close} label={T.close} onClick={closeFind} />
+            </div>
+          )}
+          {/* Focusable, so Ctrl+F reaches the panel after a click in the diff. */}
+          <div ref={scrollRef} className="sdx-scroll" tabIndex={-1}>{view}</div>
         </div>
       </div>
     </div>
