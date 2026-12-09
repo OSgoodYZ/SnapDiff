@@ -1,6 +1,6 @@
 {
   "name": "@snapdiff/clitrigger",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "private": true,
   "type": "module",
   "description": "Builds the SnapDiff extension for CLITrigger into dist-extension/snapdiff",
